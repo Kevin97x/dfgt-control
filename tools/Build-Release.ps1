@@ -78,6 +78,7 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\LegacyPackageExport.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyRecoveryPlan.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyRegistryScope.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyRegistryRehearsal.Tests.ps1')
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',
@@ -125,6 +126,8 @@ $publicScripts = @(
     'Restore-LegacyPackageStaging.ps1',
     'Test-LegacyRegistryScope.ps1',
     'LegacyRegistryScope.ps1',
+    'LegacyRegistryRehearsal.ps1',
+    'Test-LegacyRegistryRecovery.ps1',
     'LegacyRecoveryPlan.ps1',
     'LegacyPackageExport.ps1',
     'Test-LegacyBackup.ps1',
