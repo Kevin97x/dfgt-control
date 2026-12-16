@@ -6,9 +6,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>DfgtControl</AssemblyName>
-    <ApplicationIcon />
+    <ApplicationIcon>..\..\assets\dfgt-control.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>false</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\..\assets\dfgt-control.ico" Link="Assets\DfgtControl.ico" />
+  </ItemGroup>
 </Project>

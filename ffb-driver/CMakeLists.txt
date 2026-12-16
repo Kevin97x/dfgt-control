@@ -88,7 +88,9 @@ add_executable(DfgtAgent WIN32
     agent/DfgtAgent.cpp
     agent/ControlClient.cpp
     agent/DeviceDiscovery.cpp
-    agent/ProfileStore.cpp)
+    agent/ProfileStore.cpp
+    agent/DfgtAgent.rc)
+target_include_directories(DfgtAgent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
 target_compile_features(DfgtAgent PRIVATE cxx_std_20)
 target_compile_definitions(DfgtAgent PRIVATE
     UNICODE

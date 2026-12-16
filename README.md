@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/dfgt-control.svg" width="112" height="112" alt="DFGT Control steering wheel icon">
+</p>
+
 # DFGT Control
 
 Modern, HVCI-compatible force feedback and native profile control for the
@@ -21,6 +25,14 @@ used.
 - force fail-safe when a game disconnects or crashes;
 - compatible with Windows Memory Integrity/HVCI;
 - backup-first migration and manifest-guarded uninstall.
+
+## Language
+
+English is the default language for the application, tray agent, diagnostic
+messages and project documentation. Keep stable profile IDs, protocol fields
+and user-defined profile names unchanged. The original built-in desktop name
+is recognized for compatibility with existing profile files. Windows-owned
+system dialogs may follow the operating system language.
 
 ## Supported hardware
 
