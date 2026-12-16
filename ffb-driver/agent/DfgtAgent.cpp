@@ -9,6 +9,7 @@
 
 #include <winrt/base.h>
 
+#include "resource.h"
 #include "ControlClient.h"
 #include "DeviceDiscovery.h"
 #include "ProfileStore.h"
@@ -71,7 +72,7 @@ public:
         instance_ = instance;
         if (!InitialiseWindow()) return 10;
         if (!InitialiseControl()) {
-            UpdateTray(L"DFGT Control · broker unavailable");
+            UpdateTray(L"DFGT Control - broker unavailable");
         }
         hook_ = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -125,8 +126,15 @@ private:
         tray_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP |
             NIF_SHOWTIP;
         tray_.uCallbackMessage = kTrayMessage;
-        tray_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        wcscpy_s(tray_.szTip, L"DFGT Control · starting");
+        tray_.hIcon = static_cast<HICON>(LoadImageW(
+            instance_, MAKEINTRESOURCEW(IDI_DFGT_CONTROL), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED));
+        if (tray_.hIcon == nullptr) {
+            tray_.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_DFGT_CONTROL));
+        }
+        if (tray_.hIcon == nullptr) return false;
+        wcscpy_s(tray_.szTip, L"DFGT Control - starting");
         if (Shell_NotifyIconW(NIM_ADD, &tray_) != TRUE) {
             return false;
         }
@@ -163,7 +171,7 @@ private:
         if (FAILED(EnsureBroker())) return false;
         const auto path = dfgt::agent::FindDfgtDevicePath();
         if (!path || FAILED(control_.AttachDevice(*path))) {
-            UpdateTray(L"DFGT Control · wheel disconnected");
+            UpdateTray(L"DFGT Control - wheel disconnected");
             return true;
         }
         ApplyProfile(profiles_.front());
@@ -230,12 +238,12 @@ private:
         const auto result =
             control_.ApplyProfile(profile.hardware);
         if (FAILED(result)) {
-            UpdateTray(L"DFGT Control · could not apply profile");
+            UpdateTray(L"DFGT Control - could not apply profile");
             return;
         }
         activeProfile_ = profile.hardware.id;
         UpdateTray(
-            L"DFGT Control · " + profile.name);
+            L"DFGT Control - " + profile.name);
     }
 
     void ApplyForegroundProfile() {
@@ -348,7 +356,7 @@ private:
                 break;
             case kMenuEmergencyStop:
                 control_.EmergencyStop();
-                UpdateTray(L"DFGT Control · force stop requested");
+                UpdateTray(L"DFGT Control - force stop requested");
                 break;
             case kMenuExit:
                 PostQuitMessage(0);

@@ -240,7 +240,8 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
     $shortcut = $shell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = $installedUi
     $shortcut.WorkingDirectory = $bin64
-    $shortcut.Description = 'Configurar Logitech Driving Force GT'
+    $shortcut.Description = 'Configure Logitech Driving Force GT'
+    $shortcut.IconLocation = "$installedUi,0"
     $shortcut.Save()
 
     $manifest = [ordered]@{

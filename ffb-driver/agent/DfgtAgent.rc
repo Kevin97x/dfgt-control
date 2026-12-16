@@ -1,0 +1,2 @@
+#include "resource.h"
+IDI_DFGT_CONTROL ICON "dfgt-control.ico"

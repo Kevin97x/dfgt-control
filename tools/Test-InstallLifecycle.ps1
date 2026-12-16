@@ -87,6 +87,10 @@ function Assert-Installed {
     $shell = New-Object -ComObject WScript.Shell
     Assert-True ((Test-Path -LiteralPath $shortcut -PathType Leaf) -and
         $shell.CreateShortcut($shortcut).TargetPath -eq (Join-Path $installRoot 'bin\x64\DfgtControl.exe')) 'Start menu shortcut target'
+    $installedUi = Join-Path $installRoot 'bin\x64\DfgtControl.exe'
+    $link = $shell.CreateShortcut($shortcut)
+    Assert-True (($link.IconLocation -replace '\s*,\s*', ',') -eq "$installedUi,0") 'Start menu shortcut uses embedded application icon'
+    Assert-True ($link.Description -eq 'Configure Logitech Driving Force GT') 'English shortcut description'
     $manifest
 }
 

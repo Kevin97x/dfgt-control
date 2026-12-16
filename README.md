@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/dfgt-control.svg" width="112" height="112" alt="DFGT Control steering wheel icon">
+</p>
+
 # DFGT Control
 
 Modern, HVCI-compatible force feedback and native profile control for the

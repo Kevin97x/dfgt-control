@@ -1,7 +1,7 @@
 <Window x:Class="DfgtControl.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="DFGT Control" Width="980" Height="690"
+        Title="DFGT Control" Icon="Assets/DfgtControl.ico" Width="980" Height="690"
         MinWidth="820" MinHeight="600"
         WindowStartupLocation="CenterScreen"
         Background="#0D1014" Foreground="{StaticResource InkBrush}">
