@@ -25,9 +25,9 @@ function New-LegacyRecoveryPlan {
     $b = @($wheelSnapshot[0].files)
     if ($a.Count -ne $b.Count) { throw 'Wheel package file count differs between backups.' }
     foreach ($file in $a) {
-        $matches = @($b | Where-Object relativePath -eq $file.relativePath)
-        if ($matches.Count -ne 1 -or $matches[0].sha256 -ne $file.sha256 -or
-            $matches[0].length -ne $file.length) {
+        $matchingRows = @($b | Where-Object relativePath -eq $file.relativePath)
+        if ($matchingRows.Count -ne 1 -or $matchingRows[0].sha256 -ne $file.sha256 -or
+            $matchingRows[0].length -ne $file.length) {
             throw 'Wheel package file evidence differs between backups.'
         }
     }
@@ -36,19 +36,19 @@ function New-LegacyRecoveryPlan {
         $packages = @($Archive.packages | Where-Object originalName -eq $family)
         if ($packages.Count -ne 1) { throw "Missing or ambiguous archive family: $family" }
         $package = $packages[0]
-        $matches = @($DriverStore | Where-Object {
+        $matchingRows = @($DriverStore | Where-Object {
             [IO.Path]::GetFileName([string]$_.OriginalFileName) -eq $family
         })
         $state = 'missing'
         $current = $null
-        if ($matches.Count -gt 1) {
+        if ($matchingRows.Count -gt 1) {
             $state = 'ambiguous'
         }
-        elseif ($matches.Count -eq 1) {
-            $current = [string]$matches[0].Driver
+        elseif ($matchingRows.Count -eq 1) {
+            $current = [string]$matchingRows[0].Driver
             if ($current -notmatch '^oem[0-9]+\.inf$' -or
-                $matches[0].ProviderName -ne 'Logitech' -or
-                [string]$matches[0].Version -ne $package.version -or
+                $matchingRows[0].ProviderName -ne 'Logitech' -or
+                [string]$matchingRows[0].Version -ne $package.version -or
                 -not $InstalledInfHashes.ContainsKey($current) -or
                 $InstalledInfHashes[$current] -ne $package.infSha256) {
                 $state = 'conflict'
