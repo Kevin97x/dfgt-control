@@ -78,6 +78,9 @@ int wmain(int argc, wchar_t** argv) {
         init.dwSize = sizeof(init);
         init.pwszDeviceInterface = argv[2];
         result = driver->DeviceID(0x0800, 1, TRUE, 0, &init);
+        if (FAILED(result)) {
+            std::wcerr << L"DeviceID(begin) failed: 0x" << std::hex << result << L"\n";
+        }
         if (SUCCEEDED(result) && validateEffects) {
             DWORD axis = DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(0);
             LONG direction = 1;
