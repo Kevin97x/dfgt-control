@@ -1,0 +1,46 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$BackupDirectory)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'LegacyRegistryScope.ps1')
+$root = [IO.Path]::GetFullPath($BackupDirectory)
+$check = & (Join-Path $PSScriptRoot 'Test-LegacyBackup.ps1') -BackupDirectory $root | ConvertFrom-Json
+if (-not $check.verified) { throw 'Backup verification failed.' }
+$snapshot = Get-Content -LiteralPath (Join-Path $root 'snapshot.json') -Raw | ConvertFrom-Json
+$roots = Get-LegacyRegistryRoots
+$results = @(foreach ($name in $roots.Keys) {
+    $record = @($snapshot.registryEvidence | Where-Object file -eq $name)
+    if ($record.Count -ne 1) { throw 'Missing registry evidence.' }
+    if ($record[0].status -eq 'absent') {
+        [ordered]@{ file = $name; status = 'absent'; scopeChecked = $false }
+        continue
+    }
+    if ($record[0].status -ne 'exported') { throw 'Unexpected registry evidence status.' }
+    $path = Join-Path (Join-Path $root 'registry') $name
+    if ((Get-Item -LiteralPath $path).Length -gt 2097154) { throw 'Registry export too large.' }
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    if ($bytes.Length -ne $record[0].length -or $hash -ne $record[0].sha256) {
+        throw 'Registry export changed after verification.'
+    }
+    if ($bytes.Length -lt 2 -or $bytes[0] -ne 255 -or $bytes[1] -ne 254) {
+        throw 'Expected UTF-16LE registry export with BOM.'
+    }
+    $text = [Text.UnicodeEncoding]::new($false,$true,$true).GetString($bytes,2,$bytes.Length-2)
+    $scope = Test-LegacyRegistryExportText -Text $text -ExpectedRoot $roots[$name]
+    [ordered]@{
+        file = $name; status = 'exported'; scopeChecked = $true
+        sectionCount = $scope.sectionCount; valueCount = $scope.valueCount; valueTypes = $scope.valueTypes
+    }
+})
+[ordered]@{
+    schemaVersion = 1
+    readOnly = $true
+    restoreAuthorized = $false
+    exports = $results
+    limitations = @(
+        'Checks structural scope and supported syntax only; does not validate value semantics, COM targets, authenticity or actual recovery.',
+        'Shared original Logitech COM registrations require separate review.',
+        'No registry data or device state changed.'
+    )
+} | ConvertTo-Json -Depth 6

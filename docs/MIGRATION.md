@@ -220,6 +220,19 @@ root device recreation, device/filter bindings and scoped registry recovery
 remain unimplemented. No old driver is loaded by CI. The fixture tests
 exercise candidate selection and path validation, not actual staging.
 
+## Registry recovery scope audit (read-only)
+
+Use `Test-LegacyRegistryScope.ps1 -BackupDirectory <wheel snapshot>` to
+verify the existing snapshot and inspect its four original registry exports.
+The audit requires reg.exe UTF-16LE exports, exact allowlisted roots and
+supported statement syntax. It rejects deletion directives, unrelated
+sections, duplicate values and malformed continuations. Only counts and
+type summaries are emitted; no registry values are published or imported.
+This is structural validation, not semantic approval of values or COM
+server paths. The original Logitech CLSID may be shared by other devices.
+Actual restoration and post-restore checks remain separate, and the
+arbitrary registry import remains disabled.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller
