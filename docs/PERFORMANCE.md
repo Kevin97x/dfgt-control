@@ -154,3 +154,31 @@ telemetry, redundant HID report elimination without dropping stop or
 heartbeat semantics, calibration and opt-in minimum-force compensation.
 Validate physical behavior on the refurbished wheel rather than assuming
 its friction or safe force limits. Preserve a safe rollback path.
+
+## Reference PC IPC results and first production transport change
+
+Three x64 synthetic runs of 200 samples per mode on the reference PC
+produced polling medians of 15.866, 15.872 and 15.860 ms; event-driven
+medians were 0.004 ms in all three. Polling p95: 16.060, 16.272, 16.275 ms;
+event-driven p95: 0.006, 0.006, 0.007 ms. These are isolated one-way
+local pipe measurements, not FFB dispatch, game or motor latency.
+The polling experiment deliberately exercises the idle-poll path;
+do not generalize its speedup to every production request.
+
+The first production transport change uses overlapped read/write on the
+FFB pipe only. Keep the protocol and synchronous client acknowledgements
+unchanged. Wait for I/O completion rather than Sleep(5); maintenance checks
+remain before/after successful I/O and at requested 5 ms wait intervals.
+Windows scheduling can exceed that interval. Preserve the active 350 ms
+lease and stop-all on error; intentionally disconnect on lease expiration
+or a cancellation/completion race instead of risking a stale command.
+Idle reads remain pending. Bound response waits with the existing lease
+and a 350 ms response deadline. Drain cancelled I/O before releasing
+buffers. No changes to the control pipe, HID protocol or effect arithmetic.
+
+This draft is not proof of end-to-end fail-safe timing: synchronous HID
+writes, lock contention, cancellation completion and process failure can
+still delay a stop. The isolated tests cover valid exchange, short input,
+pending-read cancellation and disconnect, not a physical motor or all
+broker state transitions. Additional tests and physical authorization
+are required before migration. No claim of production speedup yet.

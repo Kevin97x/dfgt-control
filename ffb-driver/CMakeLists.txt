@@ -127,3 +127,11 @@ set_target_properties(DfgtIpcLatencyBenchmark PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_test(NAME ipc-latency-smoke COMMAND DfgtIpcLatencyBenchmark --self-test)
 set_tests_properties(ipc-latency-smoke PROPERTIES TIMEOUT 30)
+
+add_executable(DfgtOverlappedPipeTests tests/OverlappedPipeTests.cpp)
+target_compile_features(DfgtOverlappedPipeTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtOverlappedPipeTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtOverlappedPipeTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtOverlappedPipeTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME overlapped-pipe-safety COMMAND DfgtOverlappedPipeTests)
+set_tests_properties(overlapped-pipe-safety PROPERTIES TIMEOUT 20)

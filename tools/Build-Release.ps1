@@ -56,7 +56,8 @@ Invoke-Checked cmake @(
     'DfgtFfbComSmoke',
     'DfgtProtocolTests',
     'DfgtRawInputBaseline',
-    'DfgtIpcLatencyBenchmark')
+    'DfgtIpcLatencyBenchmark',
+    'DfgtOverlappedPipeTests')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
