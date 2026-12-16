@@ -84,6 +84,32 @@ try {
     Invoke-Check 'Changed payload' { Set-Content -LiteralPath $payload -Value 'changed' } 'file changed'
     Invoke-Check 'Path traversal' { param($f) $f.Evidence.files[0].relativePath = '..\oem32.inf' } 'escaped'
     Invoke-Check 'Duplicate file evidence' { param($f) $f.Evidence.files += $f.Evidence.files[0] } 'duplicated'
+
+    function Invoke-ScopeCheck {
+        param([string]$Name,[AllowEmptyCollection()][object[]]$Devices,[string]$ExpectedError = '')
+        $actualError = ''
+        try { Assert-LegacyHistoricalMigrationScope -AllDevices $Devices }
+        catch { $actualError = $_.Exception.Message }
+        if (($ExpectedError -eq '' -and $actualError -ne '') -or
+            ($ExpectedError -ne '' -and $actualError -notmatch $ExpectedError)) {
+            throw "FAILED: $Name; expected '$ExpectedError', got '$actualError'"
+        }
+        $script:passed++
+        Write-Host "PASS: $Name"
+    }
+    $ordinary = @(
+        [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C29A\TEST'; Present = $false }
+        [pscustomobject]@{ InstanceId = 'HID\VID_046D&PID_C08B\TEST'; Present = $true }
+        [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C2940\TEST'; Present = $false }
+    )
+    Invoke-ScopeCheck 'Ordinary and unrelated identities do not trigger historical gate' $ordinary
+    Invoke-ScopeCheck 'Reject disconnected C294 USB' ($ordinary + [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C294\TEST'; Present = $false }) 'Historical C294'
+    Invoke-ScopeCheck 'Reject C294 HID collection' ($ordinary + [pscustomobject]@{ InstanceId = 'HID\VID_046D&PID_C294&COL01\TEST'; Present = $false }) 'Historical C294'
+    Invoke-ScopeCheck 'Reject connected C294' ($ordinary + [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C294\TEST'; Present = $true }) 'Historical C294'
+    Invoke-ScopeCheck 'Reject disconnected legacy virtual HID' ($ordinary + [pscustomobject]@{ InstanceId = 'LogiDevice\WmVirtualDevice\TEST'; Present = $false }) 'Historical C294'
+    Invoke-ScopeCheck 'Reject empty inventory' @() 'inventory is empty'
+    Invoke-ScopeCheck 'Reject missing identity' @([pscustomobject]@{ Present = $false }) 'Invalid all-device'
+    Invoke-ScopeCheck 'Reject blank identity' @([pscustomobject]@{ InstanceId = ' ' }) 'Invalid all-device'
     Write-Host "Legacy removal evidence tests passed: $script:passed"
 }
 finally {

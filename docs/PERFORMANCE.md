@@ -78,3 +78,30 @@ or physical input/motor latency. Message intervals include Windows delivery
 and scheduling jitter; multiple reports may share one message. No device
 instance IDs or raw button/axis values are recorded. The self-test covers
 percentile calculations only; CI never runs physical capture.
+
+## Provisional legacy reference capture
+
+Physical validation of the read-only x64 Raw Input tool succeeded on
+Windows 11 build 26300 with Logitech legacy driver 5.9.129.0 and native
+046D:C29A, generic desktop joystick usage 4. Three approximately 20-second
+captures used the same rear motherboard USB port. The earlier front-port
+capture was excluded because movement began about five seconds late.
+It is not a valid front-versus-rear USB comparison.
+
+| Metric | Run 1 | Run 2 | Run 3 | Mean of runs |
+|---|---:|---:|---:|---:|
+| Reports/s | 269.666 | 294.644 | 324.403 | 296.238 |
+| Message interval mean (ms) | 3.679 | 3.390 | 2.976 | 3.348 |
+| p50 (ms) | 2.000 | 2.000 | 2.000 | 2.000 |
+| p95 (ms) | 2.029 | 2.040 | 2.022 | 2.030 |
+| p99 (ms) | 6.009 | 6.036 | 4.019 | 5.355 |
+| Maximum (ms) | 1364.072 | 770.051 | 592.052 | 908.725 |
+| Benchmark CPU (% one core) | 0.625 | 0.390 | 0.781 | 0.599 |
+
+Report counts: 5394, 5895, 6487; no batched messages observed. Percentile
+averages are descriptive averages across runs, not pooled percentiles.
+Report rate depends on motion, and long gaps may reflect movement or
+delivery behavior. These values establish an application-visible reference
+only; they do not measure USB bus rate, driver-wide CPU cost, physical
+input latency or force-feedback response. A controlled repeat with comparable
+motion and documented security configuration is needed after migration.
