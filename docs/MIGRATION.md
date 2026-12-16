@@ -238,6 +238,26 @@ Use -Verbose to identify the current file and stage if the audit fails.
 A physical report of a stalled audit prompted this change; its exact cause
 has not yet been established.
 
+### Typed live comparison and isolated registry API test
+
+The optional -CompareLive switch on Test-LegacyRegistryScope.ps1 decodes
+only the single-line REG_SZ and REG_BINARY values observed in the
+reference backup and compares exact types and data against current
+allowlisted registry roots. All access to real roots is read-only.
+Use native 64-bit registry view with explicit WOW6432Node for the x86
+COM export. Reports contain only counts of matching, missing, changed
+and extra values/keys, not actual values. An absent backup root is
+reported as absent, not a deletion instruction. The comparison is not
+atomic and does not validate COM target DLLs or authorize restoration.
+
+CI exercises the typed decoder, actual SetValue/GetValue round-trip,
+empty keys and conflict detection in a unique temporary HKCU Software
+test key using synthetic data, then removes only that test key.
+No production OEM/COM registration is written. The typed comparison
+intentionally refuses other registry types or wrapped values; it is not
+a general REG importer. Actual scoped recovery and rollback testing
+remain separate.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller

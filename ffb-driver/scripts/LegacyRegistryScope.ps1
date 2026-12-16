@@ -117,3 +117,126 @@ function Test-LegacyRegistryExportText {
     }
     [ordered]@{ sectionCount = $keys.Count; valueCount = $valueCount; valueTypes = $types }
 }
+
+
+# Decode only the two types observed in the reference backup. Structural
+# validation is mandatory; wrapped binary and other kinds are not supported
+# by this deliberately narrow comparison model. Never emit values publicly.
+function ConvertTo-LegacyRegistryModel {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Text,
+          [Parameter(Mandatory)][string]$ExpectedRoot)
+    $scope = Test-LegacyRegistryExportText -Text $Text -ExpectedRoot $ExpectedRoot
+    if ($scope.valueTypes.dword -ne 0 -or $scope.valueTypes.typedHex -ne 0) {
+        throw 'Typed comparison supports only REG_SZ and REG_BINARY.'
+    }
+    $sections = [Collections.Generic.List[object]]::new()
+    $current = $null
+    $timeout = [TimeSpan]::FromMilliseconds(100)
+    $options = [Text.RegularExpressions.RegexOptions]::CultureInvariant
+    $statement = [regex]::new('^(@|"(?:[^"\\]|\\["\\])*")=(.*)$', $options, $timeout)
+    $unescape = [regex]::new('\\(["\\])', $options, $timeout)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($raw in ($Text.Split([char]10) | Select-Object -Skip 1)) {
+        if ($clock.ElapsedMilliseconds -gt 10000) { throw 'Typed comparison parsing budget exceeded.' }
+        $line = $raw.Trim()
+        if ($line.Length -eq 0) { continue }
+        if ($line.StartsWith('[')) {
+            $key = $line.Substring(1,$line.Length-2)
+            $relative = if ($key -eq $ExpectedRoot) { '' } else { $key.Substring($ExpectedRoot.Length+1) }
+            $current = [pscustomobject]@{
+                relativeKey = $relative
+                values = [Collections.Generic.List[object]]::new()
+            }
+            $sections.Add($current)
+            continue
+        }
+        $match = $statement.Match($line)
+        if (-not $match.Success -or $null -eq $current) { throw 'Unsupported typed registry statement.' }
+        $name = $match.Groups[1].Value
+        $data = $match.Groups[2].Value
+        $name = if ($name -eq '@' -or $name -eq '""') { '' } else { $unescape.Replace($name.Substring(1,$name.Length-2), '$1') }
+        if ($data.StartsWith('"')) {
+            $kind = [Microsoft.Win32.RegistryValueKind]::String
+            $value = $unescape.Replace($data.Substring(1,$data.Length-2), '$1')
+        }
+        elseif ($data.StartsWith('hex:',[StringComparison]::OrdinalIgnoreCase) -and -not $data.EndsWith('\')) {
+            $kind = [Microsoft.Win32.RegistryValueKind]::Binary
+            $digits = $data.Substring(4).Replace(',','')
+            $value = [Convert]::FromHexString($digits)
+        }
+        else { throw 'Unsupported typed registry value or continuation.' }
+        $current.values.Add([pscustomobject]@{ name = $name; kind = $kind; value = $value })
+    }
+    if ($sections.Count -ne $scope.sectionCount) { throw 'Typed model section count mismatch.' }
+    $count = 0
+    foreach ($entry in $sections) { $count += $entry.values.Count }
+    if ($count -ne $scope.valueCount) { throw 'Typed model value count mismatch.' }
+    # Require explicit parent sections so comparisons include empty keys.
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $sections) { [void]$paths.Add($entry.relativeKey) }
+    foreach ($entry in $sections) {
+        if ($entry.relativeKey -eq '') { continue }
+        $last = $entry.relativeKey.LastIndexOf('\')
+        $parent = if ($last -lt 0) { '' } else { $entry.relativeKey.Substring(0,$last) }
+        if (-not $paths.Contains($parent)) { throw 'Typed model missing parent section.' }
+    }
+    [pscustomobject]@{ sections = $sections.ToArray(); valueCount = $count }
+}
+
+# OpenSubKey uses read-only access. The caller supplies an already opened
+# base hive and a fixed destination path, never a path from backup metadata.
+function Compare-LegacyRegistryModel {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Model,
+          [Parameter(Mandatory)][Microsoft.Win32.RegistryKey]$Hive,
+          [Parameter(Mandatory)][string]$RootPath)
+    $result = [ordered]@{
+        matchingKeys = 0; missingKeys = 0; matchingValues = 0
+        missingValues = 0; differingValues = 0; extraValues = 0; extraChildKeys = 0
+    }
+    $children = @{}
+    foreach ($entry in $Model.sections) {
+        $children[$entry.relativeKey] = [Collections.Generic.List[string]]::new()
+    }
+    foreach ($entry in $Model.sections) {
+        if ($entry.relativeKey -eq '') { continue }
+        $last = $entry.relativeKey.LastIndexOf('\')
+        $parent = if ($last -lt 0) { '' } else { $entry.relativeKey.Substring(0,$last) }
+        $children[$parent].Add($entry.relativeKey.Substring($last+1))
+    }
+    foreach ($entry in $Model.sections) {
+        $path = if ($entry.relativeKey -eq '') { $RootPath } else { $RootPath + '\' + $entry.relativeKey }
+        $key = $Hive.OpenSubKey($path, $false)
+        if ($null -eq $key) {
+            $result.missingKeys++
+            $result.missingValues += $entry.values.Count
+            continue
+        }
+        try {
+            $result.matchingKeys++
+            $liveNames = @($key.GetValueNames())
+            $expectedNames = @($entry.values | ForEach-Object { $_.name })
+            foreach ($name in $liveNames) {
+                if ($name -notin $expectedNames) { $result.extraValues++ }
+            }
+            foreach ($child in $key.GetSubKeyNames()) {
+                if ($child -notin $children[$entry.relativeKey]) { $result.extraChildKeys++ }
+            }
+            foreach ($expected in $entry.values) {
+                if ($expected.name -notin $liveNames) { $result.missingValues++; continue }
+                if ($key.GetValueKind($expected.name) -ne $expected.kind) { $result.differingValues++; continue }
+                $actual = $key.GetValue($expected.name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                $equal = if ($expected.kind -eq [Microsoft.Win32.RegistryValueKind]::Binary) {
+                    $actual -is [byte[]] -and
+                        [Convert]::ToBase64String($actual) -ceq [Convert]::ToBase64String($expected.value)
+                } else {
+                    $actual -is [string] -and [string]::Equals($actual,$expected.value,[StringComparison]::Ordinal)
+                }
+                if ($equal) { $result.matchingValues++ } else { $result.differingValues++ }
+            }
+        }
+        finally { $key.Dispose() }
+    }
+    $result
+}

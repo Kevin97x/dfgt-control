@@ -44,4 +44,65 @@ Check 'Malformed late continuation' ($long + ',\' + $nl + '[outside]') 'Invalid 
 Check 'Empty final continuation' ('"Data"=hex:01,\' + $nl) 'Invalid registry hex continuation'
 Check 'Empty binary is valid' '"Data"=hex:'
 Check 'Oversized line' ('"Data"="' + ('x' * 33000) + '"') 'Invalid registry line'
+
+# Real registry API round-trip using only a unique disposable HKCU test key.
+# No Logitech/OEM/COM keys are ever opened for writing by this test.
+$fixture = $prefix + '@="Synthetic \"quoted\" \\ path"' + $nl +
+    '"Bytes"=hex:00,01,ff' + $nl + "[$root\Empty]" + $nl +
+    "[$root\Child]" + $nl + '"Name"="child"'
+$model = ConvertTo-LegacyRegistryModel -Text $fixture -ExpectedRoot $root
+if ($model.sections.Count -ne 3 -or $model.valueCount -ne 3 -or
+    $model.sections[0].values[0].value -cne 'Synthetic "quoted" \ path') {
+    throw 'FAILED: Typed model exact decoding'
+}
+$script:passed++
+$hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]::Registry64)
+$path = 'Software\DfgtControlRegistryTest-' + [guid]::NewGuid().ToString('N')
+$created = $false
+try {
+    $existing = $hive.OpenSubKey($path,$false)
+    if ($null -ne $existing) { $existing.Dispose(); throw 'Unique test path already exists.' }
+    $missing = Compare-LegacyRegistryModel -Model $model -Hive $hive -RootPath $path
+    if ($missing.missingKeys -ne 3 -or $missing.missingValues -ne 3) { throw 'FAILED: Missing model comparison' }
+    $script:passed++
+    $testRoot = $hive.CreateSubKey($path)
+    $created = $true
+    $testRoot.Dispose()
+    foreach ($entry in $model.sections) {
+        $target = if ($entry.relativeKey -eq '') { $path } else { $path + '\' + $entry.relativeKey }
+        $key = $hive.CreateSubKey($target)
+        try {
+            foreach ($item in $entry.values) { $key.SetValue($item.name,$item.value,$item.kind) }
+        }
+        finally { $key.Dispose() }
+    }
+    $same = Compare-LegacyRegistryModel -Model $model -Hive $hive -RootPath $path
+    if ($same.matchingKeys -ne 3 -or $same.matchingValues -ne 3 -or
+        $same.missingValues -ne 0 -or $same.differingValues -ne 0 -or
+        $same.extraValues -ne 0 -or $same.extraChildKeys -ne 0) { throw 'FAILED: Typed registry round-trip' }
+    $script:passed++
+    $key = $hive.OpenSubKey($path,$true)
+    try {
+        $key.SetValue('Bytes','wrong kind',[Microsoft.Win32.RegistryValueKind]::String)
+        $key.SetValue('Extra','extra',[Microsoft.Win32.RegistryValueKind]::String)
+        $key.DeleteValue('')
+        $extra = $key.CreateSubKey('ExtraChild')
+        $extra.Dispose()
+    }
+    finally { $key.Dispose() }
+    $changed = Compare-LegacyRegistryModel -Model $model -Hive $hive -RootPath $path
+    if ($changed.matchingValues -ne 1 -or $changed.differingValues -ne 1 -or
+        $changed.missingValues -ne 1 -or $changed.extraValues -ne 1 -or
+        $changed.extraChildKeys -ne 1) { throw 'FAILED: Typed comparison detects differences' }
+    $script:passed++
+}
+finally {
+    if ($created) { $hive.DeleteSubKeyTree($path,$false) }
+    $hive.Dispose()
+}
+$errorText = ''
+try { $null = ConvertTo-LegacyRegistryModel -Text ($prefix + '"Unsupported"=dword:00000001') -ExpectedRoot $root }
+catch { $errorText = $_.Exception.Message }
+if ($errorText -notmatch 'supports only') { throw 'FAILED: Refuse unsupported typed value' }
+$script:passed++
 Write-Host "Legacy registry scope tests passed: $script:passed"
