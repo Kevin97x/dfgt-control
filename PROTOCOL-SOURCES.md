@@ -50,7 +50,7 @@ Native PID is a current USB identity, not proof of the underlying model.
 No live HID writes, automatic mode transition, agent behavior change or
 driver removal is included. Before enabling transport, verify the revision
 and HID report length on real hardware, reject ambiguous/multiple targets,
-test bounded writes and re-enumeration in an isolated Windows environment,
+test bounded writes and re-enumeration on a reviewed recoverable Windows environment,
 and confirm that only a native DFGT is passed to the force-feedback broker.
 Disconnect motor power for initial USB-only identity experiments, if the
 wheel enumerates without it. Do not send torque commands during discovery.
@@ -62,12 +62,30 @@ are synthetic tests, not observations of a cold-start mode transition.
 
 ### Cold-start validation gate
 
-Use an independent Windows test installation without Logitech Gaming Software,
-with the Microsoft HID stack and security settings left enabled. Do not remove
-legacy packages from a working system to obtain this evidence. Start with the
+Use a reviewed recoverable Windows installation without legacy Logitech Gaming Software,
+with the Microsoft HID stack and security settings left enabled. Follow the in-place
+migration checkpoints in docs/MIGRATION.md if legacy software is present. Start with the
 wheel's USB and motor power disconnected. If the device supports enumeration
 on USB power alone, connect USB only and record VID/PID/revision and HID report
 capabilities without writes. Otherwise defer until a controlled powered test
 with a clear steering area and accessible power disconnect. Record the actual
 initial identity, whether native mode is automatic, and whether re-enumeration
 occurs. No mode-switch or force-feedback writes are authorized by this test.
+
+### Reference compatibility-mode observation
+
+After approved manual in-place cleanup, Secure Boot and HVCI are active.
+The reference wheel enumerated after powered connection as C294 revision
+1322 (USB and HID), both Started with Microsoft input.inf; hidgamepad.inf
+extension present, no legacy filters in the reported stacks. The previously
+observed C29A identity had the same revision. No native transition or actual
+axis/force behavior is established by enumeration alone.
+
+DfgtHidCapabilities is a standalone diagnostic built in x64 and x86. It opens
+only matching exact HID instance prefixes with zero desired access, checks
+HID attributes and reports top-level usage and report byte lengths via
+HidD_GetPreparsedData/HidP_GetCaps. It sends no output reports and is not
+included in the installed runtime. Hosted CI only tests the no-wheel path.
+A physical report, validated upstream command sequence and reviewed bounded
+transport are required before authorizing a live switch. Multiple collections
+or a different revision/length require separate review.

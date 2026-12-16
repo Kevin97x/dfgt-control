@@ -60,7 +60,8 @@ Invoke-Checked cmake @(
     'DfgtOverlappedPipeTests',
     'DfgtTimingSamplesTests',
     'DfgtConstantReportCacheTests',
-    'DfgtDeviceBindingCandidates')
+    'DfgtDeviceBindingCandidates',
+    'DfgtHidCapabilities')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -83,6 +84,8 @@ if (-not $SkipTests) {
     if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
         Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
         Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
     }
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
