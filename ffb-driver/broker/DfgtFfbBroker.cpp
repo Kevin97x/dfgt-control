@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <iostream>
 #include <mutex>
+#include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -17,6 +19,7 @@
 #include "../shared/BrokerProtocol.h"
 #include "../shared/DfgtReports.h"
 #include "../shared/OverlappedPipe.h"
+#include "../shared/TimingSamples.h"
 
 namespace {
 
@@ -652,11 +655,74 @@ SECURITY_ATTRIBUTES MakePipeSecurity(PSECURITY_DESCRIPTOR& descriptor) {
     return attributes;
 }
 
+// Optional bounded timing for the FFB server only. No timing output while
+// processing commands. Report on session exit, after normal stop handling.
+class SessionTiming final {
+public:
+    SessionTiming() noexcept {
+        LARGE_INTEGER frequency{};
+        if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
+            frequency_ = frequency.QuadPart;
+    }
+    bool Valid() const noexcept { return frequency_ > 0; }
+    static std::int64_t Now() noexcept {
+        LARGE_INTEGER counter{};
+        return QueryPerformanceCounter(&counter) ? counter.QuadPart : -1;
+    }
+    static bool IsForceCommand(dfgt::ipc::Command command) noexcept {
+        using dfgt::ipc::Command;
+        return command == Command::Constant || command == Command::Spring ||
+            command == Command::Damper || command == Command::Friction;
+    }
+    void Record(std::int64_t start, std::int64_t processed,
+                std::int64_t acknowledged) noexcept {
+        // Keep both distributions paired, even on a clock failure.
+        if (start < 0 || processed < start || acknowledged < processed) {
+            processing_.Add(-1, -1);
+            total_.Add(-1, -1);
+            return;
+        }
+        processing_.Add(start, processed);
+        total_.Add(start, acknowledged);
+    }
+    ~SessionTiming() {
+        if (!Valid()) return;
+        std::wcout << L"{\"event\":\"broker-timing-summary\","
+                      L"\"frequencyHz\":" << frequency_
+                   << L",\"sampleLimit\":4096";
+        Print(L"processingTicks", processing_.Finish());
+        Print(L"throughAckTicks", total_.Finish());
+        std::wcout << L"}\n" << std::flush;
+    }
+private:
+    static void Print(const wchar_t* name, const dfgt::timing::Summary& stats) {
+        std::wcout << L",\"" << name << L"\":{\"count\":" << stats.count
+                   << L",\"dropped\":" << stats.dropped
+                   << L",\"mean\":" << stats.mean
+                   << L",\"p50\":" << stats.p50
+                   << L",\"p95\":" << stats.p95
+                   << L",\"p99\":" << stats.p99
+                   << L",\"max\":" << stats.maximum << L"}";
+    }
+    std::int64_t frequency_{};
+    dfgt::timing::Samples<4096> processing_;
+    dfgt::timing::Samples<4096> total_;
+};
+
 int RunClient(
     HANDLE pipe,
     BrokerState& state,
     bool diagnostics,
-    bool suppressForceWrites) {
+    bool suppressForceWrites,
+    bool measureTiming) {
+    std::unique_ptr<SessionTiming> timing;
+    if (measureTiming) {
+        timing.reset(new (std::nothrow) SessionTiming);
+        if (!timing || !timing->Valid()) {
+            timing.reset();
+            std::wcerr << L"Timing capture unavailable.\n";
+        }
+    }
     bool opened = false;
     bool forceActive = false;
     std::uint64_t messageCount = 0;
@@ -689,6 +755,8 @@ int RunClient(
                 << std::flush;
             return 0;
         }
+        const bool capture = timing && SessionTiming::IsForceCommand(message.command);
+        const auto started = capture ? SessionTiming::Now() : -1;
         const bool previouslyActive = forceActive;
         const auto result = ProcessMessage(
             message,
@@ -696,6 +764,7 @@ int RunClient(
             opened,
             forceActive,
             suppressForceWrites);
+        const auto processed = capture ? SessionTiming::Now() : -1;
         // A slow HID operation must not silently renew an already expired
         // active lease. This cannot interrupt the HID call itself.
         if (previouslyActive && GetTickCount64() >= leaseDeadline) {
@@ -751,6 +820,8 @@ int RunClient(
             if (!state.controlClientConnected) state.device.SetRange(900);
             return 0;
         }
+        if (capture && SUCCEEDED(result))
+            timing->Record(started, processed, SessionTiming::Now());
         if (message.command == dfgt::ipc::Command::Close) {
             if (diagnostics) {
                 std::wcout
@@ -928,10 +999,12 @@ int wmain(int argc, wchar_t** argv) {
          wcscmp(argv[1], L"--diagnostics-no-force") == 0);
     const bool suppressForceWrites =
         argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0;
-    if (argc > 2 || (argc == 2 && !diagnostics)) {
+    const bool measureTiming =
+        argc == 2 && wcscmp(argv[1], L"--timing") == 0;
+    if (argc > 2 || (argc == 2 && !diagnostics && !measureTiming)) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
-               L"[--diagnostics|--diagnostics-no-force]\n";
+               L"[--diagnostics|--diagnostics-no-force|--timing]\n";
         return 2;
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -973,7 +1046,8 @@ int wmain(int argc, wchar_t** argv) {
                 pipe,
                 state,
                 diagnostics,
-                suppressForceWrites);
+                suppressForceWrites,
+                measureTiming);
         }
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
