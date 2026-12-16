@@ -215,3 +215,25 @@ do not characterize faults. Sorting and output occur at session exit.
 No sampling by default. Hosted CI validates statistics only; overhead
 and physical measurements remain to be established. Do not start a
 second broker alongside the installed instance.
+
+## Experimental constant-force report deduplication
+
+The broker already deduplicates some logical effect updates in the client,
+but different requested forces can quantize to the same eight-byte HID
+report. The opt-in broker flag `--experimental-constant-dedup` permits
+skipping an identical nonzero base constant-force report only within 20 ms
+of the last successful actual write. A skipped report does not extend
+this window. Other output attempts, including failed writes, stops, range
+changes, conditions and range-lock transitions, invalidate the cache.
+Device close/open also invalidates it. No change to force arithmetic,
+protocol, heartbeat or lease. The refresh window is checked on incoming
+commands; it is not an autonomous periodic motor refresh.
+
+Disabled by default in OEM and normal operation. This is a conservative
+experiment, not established OEM-equivalent behavior: a successful host
+write is not confirmation of the motor state, and repeated reports may
+have hardware-specific semantics. Validate against actual DFGT behavior,
+fault handling and HID report counts before considering default use.
+Do not start this mode on the legacy setup or without physical test
+authorization. The isolated cache tests do not exercise hardware or
+prove end-to-end equivalence. Stop commands are never cached.

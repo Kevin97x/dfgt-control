@@ -20,6 +20,7 @@
 #include "../shared/DfgtReports.h"
 #include "../shared/OverlappedPipe.h"
 #include "../shared/TimingSamples.h"
+#include "../shared/ConstantReportCache.h"
 
 namespace {
 
@@ -33,6 +34,11 @@ constexpr std::int32_t kRangeLockMagnitude = 3000;
 class HidDevice final {
 public:
     ~HidDevice() { Close(); }
+
+    void EnableConstantDedup(bool enabled) noexcept {
+        deduplicateConstant_ = enabled;
+        constantCache_.Invalidate();
+    }
 
     HRESULT Open(const wchar_t* path) noexcept {
         Close();
@@ -116,7 +122,7 @@ public:
         if (rangeLockState_ != 0) return S_OK;
         return baseConstant_ == 0
             ? Send(dfgt::reports::StopSlotOne())
-            : Send(dfgt::reports::Constant(baseConstant_));
+            : SendConstant(dfgt::reports::Constant(baseConstant_));
     }
 
     HRESULT SetRange(std::int32_t degrees) noexcept {
@@ -258,6 +264,7 @@ public:
     }
 
     void Close() noexcept {
+        constantCache_.Invalidate();
         if (handle_ != INVALID_HANDLE_VALUE) {
             StopAll();
             Send(dfgt::reports::Range(900));
@@ -376,7 +383,21 @@ private:
         return S_OK;
     }
 
+    HRESULT SendConstant(const dfgt::reports::OutputReport& report) noexcept {
+        if (deduplicateConstant_ && handle_ != INVALID_HANDLE_VALUE &&
+            constantCache_.CanSkip(report, GetTickCount64())) {
+            return S_OK;
+        }
+        const auto result = Send(report);
+        if (deduplicateConstant_ && SUCCEEDED(result))
+            constantCache_.RecordSuccess(report, GetTickCount64());
+        return result;
+    }
+
     HRESULT Send(const std::array<std::uint8_t, 8>& report) noexcept {
+        // All actual output attempts invalidate the cached state, including
+        // stops, range-lock transitions, conditions and failed transfers.
+        constantCache_.Invalidate();
         if (handle_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         if (HidD_SetOutputReport(
                 handle_,
@@ -397,6 +418,8 @@ private:
         return HRESULT_FROM_WIN32(GetLastError());
     }
 
+    dfgt::reports::ConstantReportCache constantCache_;
+    bool deduplicateConstant_{false};
     HANDLE handle_{INVALID_HANDLE_VALUE};
     HANDLE readHandle_{INVALID_HANDLE_VALUE};
     HANDLE readEvent_{nullptr};
@@ -1001,10 +1024,13 @@ int wmain(int argc, wchar_t** argv) {
         argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0;
     const bool measureTiming =
         argc == 2 && wcscmp(argv[1], L"--timing") == 0;
-    if (argc > 2 || (argc == 2 && !diagnostics && !measureTiming)) {
+    const bool deduplicateConstant =
+        argc == 2 && wcscmp(argv[1], L"--experimental-constant-dedup") == 0;
+    if (argc > 2 || (argc == 2 && !diagnostics && !measureTiming && !deduplicateConstant)) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
-               L"[--diagnostics|--diagnostics-no-force|--timing]\n";
+               L"[--diagnostics|--diagnostics-no-force|--timing|"
+               L"--experimental-constant-dedup]\n";
         return 2;
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -1016,6 +1042,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     BrokerState state;
+    state.device.EnableConstantDedup(deduplicateConstant);
     std::jthread controlThread(
         [&state, security, diagnostics](std::stop_token stop) {
             RunControlServer(
