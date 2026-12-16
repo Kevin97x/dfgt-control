@@ -30,6 +30,8 @@ if ($presentDfgt) {
 }
 
 $resolvedBackup = [IO.Path]::GetFullPath($BackupDirectory).TrimEnd('\')
+# Require the new integrity evidence before any removal or WhatIf preview.
+& (Join-Path $PSScriptRoot 'Test-LegacyBackup.ps1') -BackupDirectory $resolvedBackup | Out-Null
 $snapshotPath = Join-Path $resolvedBackup 'snapshot.json'
 if (-not (Test-Path $snapshotPath -PathType Leaf)) {
     throw "Backup snapshot is missing: $snapshotPath"
