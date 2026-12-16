@@ -84,3 +84,70 @@ function New-LegacyRecoveryPlan {
         )
     }
 }
+
+
+# Pure selection from a freshly verified read-only plan. No user-supplied
+# paths or published OEM names are ever used as pnputil arguments here.
+function Get-LegacyRestagingCandidates {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$Plan)
+    if ($Plan.schemaVersion -ne 1 -or $Plan.readOnly -ne $true -or
+        $Plan.backupCrossCheckPassed -ne $true -or
+        $Plan.restoreAuthorized -ne $false -or $Plan.removalAuthorized -ne $false -or
+        $Plan.hasConflicts -ne $false) {
+        throw 'Recovery plan has conflicts or is not a verified read-only plan.'
+    }
+    $rows = @($Plan.packagePlan)
+    $families = @('wmbenum.inf','wmvirhid.inf','wmjoyhid.inf')
+    if ($rows.Count -ne $families.Count) { throw 'Unexpected recovery plan size.' }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # Validate the entire plan before emitting any candidate.
+    $candidates = @(foreach ($family in $families) {
+        $row = @($rows | Where-Object originalName -eq $family)
+        if ($row.Count -ne 1 -or
+            $row[0].archivedPublishedName -notmatch '^oem[0-9]+\.inf$' -or
+            -not $seen.Add([string]$row[0].archivedPublishedName)) {
+            throw 'Unexpected or duplicate archive identity.'
+        }
+        switch ($row[0].state) {
+            'missing' {
+                if ($null -ne $row[0].currentPublishedName) { throw 'Missing package has a current OEM name.' }
+                [pscustomobject]@{
+                    originalName = $family
+                    archivedPublishedName = [string]$row[0].archivedPublishedName
+                }
+            }
+            'already-staged-matching-inf' {
+                if ($row[0].currentPublishedName -notmatch '^oem[0-9]+\.inf$') {
+                    throw 'Invalid current OEM name.'
+                }
+            }
+            default { throw 'Unknown or unsafe recovery state.' }
+        }
+    })
+    $candidates
+}
+
+function Get-LegacyRestagingInf {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ArchiveDirectory,
+          [Parameter(Mandatory)]$Candidate)
+    if ($Candidate.originalName -notin @('wmbenum.inf','wmvirhid.inf','wmjoyhid.inf') -or
+        $Candidate.archivedPublishedName -notmatch '^oem[0-9]+\.inf$') {
+        throw 'Invalid restaging candidate.'
+    }
+    $root = Join-Path ([IO.Path]::GetFullPath($ArchiveDirectory)) $Candidate.archivedPublishedName
+    $files = @(Get-ChildItem -LiteralPath $root -File -Recurse -Force |
+        Where-Object Extension -eq '.inf')
+    if ($files.Count -ne 1 -or $files[0].Name -ne $Candidate.originalName) {
+        throw 'Missing or ambiguous restaging INF.'
+    }
+    $item = $files[0]
+    while ($null -ne $item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Restaging path contains a reparse point.'
+        }
+        $item = if ($item -is [IO.FileInfo]) { $item.Directory } else { $item.Parent }
+    }
+    $files[0].FullName
+}

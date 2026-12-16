@@ -121,6 +121,7 @@ $publicScripts = @(
     'Backup-LegacyDriverPackages.ps1',
     'Test-LegacyPackageExport.ps1',
     'Get-LegacyRecoveryPlan.ps1',
+    'Restore-LegacyPackageStaging.ps1',
     'LegacyRecoveryPlan.ps1',
     'LegacyPackageExport.ps1',
     'Test-LegacyBackup.ps1',

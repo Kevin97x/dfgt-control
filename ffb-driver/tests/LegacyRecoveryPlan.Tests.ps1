@@ -62,4 +62,42 @@ Assert-Throws $run 'differs between verified backups' 'Reject different wheel IN
 $snapshot.packageEvidence[0].infSha256 = $hash
 $snapshot.packageEvidence[0].files[0].sha256 = 'B' * 64
 Assert-Throws $run 'file evidence differs' 'Reject different wheel file'
+
+$snapshot.packageEvidence[0].files[0].sha256 = $hash
+$inventory = $full
+$r = & $run
+Assert-True (@(Get-LegacyRestagingCandidates -Plan $r).Count -eq 0) 'Matching packages require no staging'
+$inventory = @($full[0],$full[3])
+$r = & $run
+$candidates = @(Get-LegacyRestagingCandidates -Plan $r)
+Assert-True ($candidates.Count -eq 2 -and $candidates[0].originalName -eq 'wmbenum.inf' -and $candidates[1].originalName -eq 'wmvirhid.inf') 'Only missing families, deterministic order'
+$inventory = $full + $full[0]
+$r = & $run
+Assert-Throws { Get-LegacyRestagingCandidates -Plan $r } 'conflicts' 'Restaging refuses ambiguous store'
+$inventory = $full
+$r = & $run
+$r.packagePlan[0].state = 'unexpected'
+Assert-Throws { Get-LegacyRestagingCandidates -Plan $r } 'unsafe recovery state' 'Reject unknown state'
+$r = & $run
+$r.packagePlan[0].archivedPublishedName = '..\outside'
+Assert-Throws { Get-LegacyRestagingCandidates -Plan $r } 'archive identity' 'Reject unsafe OEM path'
+$r = & $run
+$r.packagePlan[0].archivedPublishedName = $r.packagePlan[1].archivedPublishedName
+Assert-Throws { Get-LegacyRestagingCandidates -Plan $r } 'duplicate archive identity' 'Reject duplicate OEM identity'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('dfgt-restage-' + [guid]::NewGuid().ToString('N'))
+try {
+    $folder = Join-Path $root 'oem71.inf'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $inf = Join-Path $folder 'wmjoyhid.inf'
+    Set-Content -LiteralPath $inf -Value 'synthetic fixture only'
+    $candidate = [pscustomobject]@{ originalName = 'wmjoyhid.inf'; archivedPublishedName = 'oem71.inf' }
+    Assert-True ((Get-LegacyRestagingInf -ArchiveDirectory $root -Candidate $candidate) -eq $inf) 'Resolve exact archived INF'
+    Set-Content -LiteralPath (Join-Path $folder 'other.inf') -Value 'synthetic'
+    Assert-Throws { Get-LegacyRestagingInf -ArchiveDirectory $root -Candidate $candidate } 'ambiguous restaging INF' 'Reject second INF'
+    $candidate.archivedPublishedName = '..\outside'
+    Assert-Throws { Get-LegacyRestagingInf -ArchiveDirectory $root -Candidate $candidate } 'Invalid restaging candidate' 'Reject path traversal'
+}
+finally {
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+}
 Write-Host "Legacy recovery plan tests passed: $script:passed"
