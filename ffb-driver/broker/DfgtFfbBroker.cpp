@@ -16,6 +16,7 @@
 
 #include "../shared/BrokerProtocol.h"
 #include "../shared/DfgtReports.h"
+#include "../shared/OverlappedPipe.h"
 
 namespace {
 
@@ -424,64 +425,37 @@ struct BrokerState final {
     HRESULT lastResult{S_OK};
 };
 
-bool ReadMessageWithTimeout(
+// Maintenance is independent of message arrival. Expired force leases
+// disconnect rather than replaying a message that raced with cancellation.
+DWORD CheckClientSafety(BrokerState& state, bool forceActive,
+                        ULONGLONG leaseDeadline) noexcept {
+    {
+        std::scoped_lock lock(state.mutex);
+        // Check the lease after obtaining the device lock, before maintenance
+        // can issue a range-lock force report.
+        if (forceActive && GetTickCount64() >= leaseDeadline)
+            return ERROR_TIMEOUT;
+        const auto result = state.device.PollRangeLock();
+        if (FAILED(result)) {
+            state.lastResult = result;
+            return ERROR_DEVICE_NOT_CONNECTED;
+        }
+    }
+    if (forceActive && GetTickCount64() >= leaseDeadline)
+        return ERROR_TIMEOUT;
+    return ERROR_SUCCESS;
+}
+
+DWORD ReadMessageWithTimeout(
     HANDLE pipe,
     dfgt::ipc::Message& message,
     bool forceActive,
     ULONGLONG leaseDeadline,
     BrokerState& state) {
-    for (;;) {
-        HRESULT rangeLockResult = S_OK;
-        {
-            std::scoped_lock lock(state.mutex);
-            rangeLockResult = state.device.PollRangeLock();
-        }
-        if (FAILED(rangeLockResult)) {
-            {
-                std::scoped_lock lock(state.mutex);
-                state.device.StopAll();
-                state.device.SetRange(900);
-                state.lastResult = rangeLockResult;
-                ++state.failSafeCount;
-            }
-            std::wcout
-                << L"{\"event\":\"range-lock-read-failed\","
-                   L"\"result\":" << rangeLockResult
-                << L",\"win32\":" << HRESULT_CODE(rangeLockResult)
-                << L"}\n"
-                << std::flush;
-            SetLastError(HRESULT_CODE(rangeLockResult));
-            return false;
-        }
-        if (forceActive && GetTickCount64() >= leaseDeadline) {
-            HRESULT result = S_OK;
-            {
-                std::scoped_lock lock(state.mutex);
-                result = state.device.StopAll();
-                state.lastResult = result;
-                ++state.failSafeCount;
-            }
-            std::wcout
-                << L"{\"event\":\"lease-expired-stop-all\",\"tickMs\":"
-                << GetTickCount64()
-                << L",\"result\":" << result << L"}\n"
-                << std::flush;
-            SetLastError(ERROR_TIMEOUT);
-            return false;
-        }
-        DWORD available = 0;
-        if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) return false;
-        if (available >= sizeof(message)) {
-            DWORD bytesRead = 0;
-            return ReadFile(pipe, &message, sizeof(message), &bytesRead, nullptr) &&
-                bytesRead == sizeof(message);
-        }
-        if (!forceActive && GetTickCount64() >= leaseDeadline) {
-            SetLastError(ERROR_TIMEOUT);
-            return false;
-        }
-        Sleep(5);
-    }
+    dfgt::pipe::Operation operation;
+    return operation.Transfer(pipe, false, &message,
+        static_cast<DWORD>(sizeof(message)),
+        [&]() noexcept { return CheckClientSafety(state, forceActive, leaseDeadline); });
 }
 
 HRESULT ProcessMessage(
@@ -608,13 +582,19 @@ HRESULT ProcessMessage(
     }
 }
 
-bool WriteResponse(HANDLE pipe, std::uint32_t sequence, HRESULT result) {
+DWORD WriteResponse(HANDLE pipe, std::uint32_t sequence, HRESULT result,
+                    BrokerState& state, bool forceActive, ULONGLONG leaseDeadline) {
     dfgt::ipc::Response response{};
     response.sequence = sequence;
     response.result = result;
-    DWORD written = 0;
-    return WriteFile(pipe, &response, sizeof(response), &written, nullptr) &&
-        written == sizeof(response);
+    const auto responseDeadline = GetTickCount64() + kReadTimeoutMs;
+    dfgt::pipe::Operation operation;
+    return operation.Transfer(pipe, true, &response,
+        static_cast<DWORD>(sizeof(response)), [&]() noexcept -> DWORD {
+            const auto safety = CheckClientSafety(state, forceActive, leaseDeadline);
+            if (safety != ERROR_SUCCESS) return safety;
+            return GetTickCount64() >= responseDeadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
+        });
 }
 
 SECURITY_ATTRIBUTES MakePipeSecurity(PSECURITY_DESCRIPTOR& descriptor) {
@@ -688,17 +668,9 @@ int RunClient(
     ULONGLONG leaseDeadline = GetTickCount64() + kReadTimeoutMs;
     for (;;) {
         dfgt::ipc::Message message{};
-        if (!ReadMessageWithTimeout(
-                pipe,
-                message,
-                forceActive,
-                leaseDeadline,
-                state)) {
-            if (GetLastError() == ERROR_TIMEOUT) {
-                forceActive = false;
-                leaseDeadline = GetTickCount64() + kReadTimeoutMs;
-                continue;
-            }
+        const auto readStatus = ReadMessageWithTimeout(
+            pipe, message, forceActive, leaseDeadline, state);
+        if (readStatus != ERROR_SUCCESS) {
             HRESULT result = S_OK;
             {
                 std::scoped_lock lock(state.mutex);
@@ -711,18 +683,29 @@ int RunClient(
                 }
             }
             std::wcout
-                << L"{\"event\":\"client-disconnect-stop-all\",\"tickMs\":"
-                << GetTickCount64()
+                << L"{\"event\":\"client-disconnect-stop-all\",\"reason\":"
+                << readStatus << L",\"tickMs\":" << GetTickCount64()
                 << L",\"result\":" << result << L"}\n"
                 << std::flush;
             return 0;
         }
+        const bool previouslyActive = forceActive;
         const auto result = ProcessMessage(
             message,
             state,
             opened,
             forceActive,
             suppressForceWrites);
+        // A slow HID operation must not silently renew an already expired
+        // active lease. This cannot interrupt the HID call itself.
+        if (previouslyActive && GetTickCount64() >= leaseDeadline) {
+            std::scoped_lock lock(state.mutex);
+            state.lastResult = state.device.StopAll();
+            state.ffbClientConnected = false;
+            ++state.failSafeCount;
+            if (!state.controlClientConnected) state.device.SetRange(900);
+            return 0;
+        }
         if (diagnostics &&
             message.command != dfgt::ipc::Command::Heartbeat) {
             std::wcout
@@ -758,11 +741,14 @@ int RunClient(
         } else if (!forceActive) {
             leaseDeadline = GetTickCount64() + kReadTimeoutMs;
         }
-        if (!WriteResponse(pipe, message.sequence, result)) {
+        const auto writeStatus = WriteResponse(
+            pipe, message.sequence, result, state, forceActive, leaseDeadline);
+        if (writeStatus != ERROR_SUCCESS) {
             std::scoped_lock lock(state.mutex);
-            state.device.StopAll();
+            state.lastResult = state.device.StopAll();
             state.ffbClientConnected = false;
             ++state.failSafeCount;
+            if (!state.controlClientConnected) state.device.SetRange(900);
             return 0;
         }
         if (message.command == dfgt::ipc::Command::Close) {
@@ -968,7 +954,7 @@ int wmain(int argc, wchar_t** argv) {
     for (;;) {
         const auto pipe = CreateNamedPipeW(
             dfgt::ipc::PipeName,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             4096,
@@ -981,11 +967,8 @@ int wmain(int argc, wchar_t** argv) {
             return 11;
         }
 
-        const auto connected = ConnectNamedPipe(pipe, nullptr);
-        const auto error = connected ? ERROR_SUCCESS : GetLastError();
-        const bool ready = connected || error == ERROR_PIPE_CONNECTED;
-
-        if (ready) {
+        dfgt::pipe::Operation connection;
+        if (connection.Connect(pipe) == ERROR_SUCCESS) {
             RunClient(
                 pipe,
                 state,
