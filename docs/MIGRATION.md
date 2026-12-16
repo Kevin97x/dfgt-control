@@ -171,6 +171,25 @@ The backup script records the Windows build, account, computer, hashes of export
 
 A successful check establishes consistency with the recorded manifest only. It is not proof of authenticity, safe registry import, or a working restore. Keep an independent system backup. The legacy bus is still outside this procedure. Old backups without the new evidence must be recreated before migration. Never bypass Windows security policy to restore an incompatible driver.
 
+## Rollback planning (read-only)
+
+After both backup types have been captured, run
+`Get-LegacyRecoveryPlan.ps1 -PackageBackupDirectory <package archive> -RegistryBackupDirectory <wheel snapshot>`
+from elevated 64-bit PowerShell 7. Both existing verifiers must succeed.
+The plan cross-checks the wheel package files across both archives and compares
+the current structured driver store inventory and published INF hashes.
+Changed OEM numbers are not a conflict when the original family, provider,
+version and INF hash match. Missing packages are candidates for a separately
+reviewed isolated recovery test; conflicting or duplicate families require
+manual investigation. No driver is staged or removed and no registry key is
+changed. The plan does not certify installed binary integrity or authorize
+restoration.
+
+Actual recovery must be tested separately, including root-device recreation,
+filter bindings, COM registration and device input. Keep the original vendor
+installer and a tested independent system recovery image. Do not weaken
+Windows security settings to make old drivers load.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller
