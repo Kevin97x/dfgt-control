@@ -148,3 +148,12 @@ target_compile_definitions(DfgtConstantReportCacheTests PRIVATE NOMINMAX)
 target_compile_options(DfgtConstantReportCacheTests PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtConstantReportCacheTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME constant-report-cache COMMAND DfgtConstantReportCacheTests)
+
+# Read-only enumeration of compatible driver candidates for native DFGT nodes.
+add_executable(DfgtDeviceBindingCandidates tests/DeviceBindingCandidates.cpp)
+target_compile_features(DfgtDeviceBindingCandidates PRIVATE cxx_std_20)
+target_compile_definitions(DfgtDeviceBindingCandidates PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtDeviceBindingCandidates PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtDeviceBindingCandidates PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtDeviceBindingCandidates PRIVATE setupapi)
+set_target_properties(DfgtDeviceBindingCandidates PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

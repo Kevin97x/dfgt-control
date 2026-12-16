@@ -59,7 +59,8 @@ Invoke-Checked cmake @(
     'DfgtIpcLatencyBenchmark',
     'DfgtOverlappedPipeTests',
     'DfgtTimingSamplesTests',
-    'DfgtConstantReportCacheTests')
+    'DfgtConstantReportCacheTests',
+    'DfgtDeviceBindingCandidates')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -79,6 +80,10 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\LegacyRecoveryPlan.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyRegistryScope.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyRegistryRehearsal.Tests.ps1')
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
+    }
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',
