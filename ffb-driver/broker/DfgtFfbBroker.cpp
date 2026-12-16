@@ -737,7 +737,8 @@ int RunClient(
     BrokerState& state,
     bool diagnostics,
     bool suppressForceWrites,
-    bool measureTiming) {
+    bool measureTiming,
+    bool watchdogTest) {
     std::unique_ptr<SessionTiming> timing;
     if (measureTiming) {
         timing.reset(new (std::nothrow) SessionTiming);
@@ -760,7 +761,9 @@ int RunClient(
         const auto readStatus = ReadMessageWithTimeout(
             pipe, message, forceActive, leaseDeadline, state);
         if (readStatus != ERROR_SUCCESS) {
+            const auto cleanupStart = GetTickCount64();
             HRESULT result = S_OK;
+            HRESULT rangeResult = S_OK;
             {
                 std::scoped_lock lock(state.mutex);
                 result = state.device.StopAll();
@@ -768,13 +771,16 @@ int RunClient(
                 state.lastResult = result;
                 ++state.failSafeCount;
                 if (!state.controlClientConnected) {
-                    state.device.SetRange(900);
+                    rangeResult = state.device.SetRange(900);
                 }
             }
             std::wcout
                 << L"{\"event\":\"client-disconnect-stop-all\",\"reason\":"
                 << readStatus << L",\"tickMs\":" << GetTickCount64()
-                << L",\"result\":" << result << L"}\n"
+                << L",\"cleanupStartTickMs\":" << cleanupStart
+                << L",\"forceWasActive\":" << (forceActive ? L"true" : L"false")
+                << L",\"result\":" << result
+                << L",\"rangeResult\":" << rangeResult << L"}\n"
                 << std::flush;
             return 0;
         }
@@ -782,12 +788,20 @@ int RunClient(
         const auto started = capture ? SessionTiming::Now() : -1;
         const bool previouslyActive = forceActive;
         const auto commandStartTick = diagnostics ? GetTickCount64() : 0;
-        const auto result = ProcessMessage(
-            message,
-            state,
-            opened,
-            forceActive,
-            suppressForceWrites);
+        // The isolated lab pipe cannot accept range changes or condition
+        // effects. Its constant requests update lease state, never motor force.
+        using dfgt::ipc::Command;
+        const bool allowed = !watchdogTest ||
+            message.command == Command::Open ||
+            message.command == Command::StopAll ||
+            message.command == Command::Heartbeat ||
+            message.command == Command::Close ||
+            (message.command == Command::Constant &&
+             message.auxiliary == 0 &&
+             (message.value == 0 || message.value == 500));
+        const auto result = allowed
+            ? ProcessMessage(message, state, opened, forceActive, suppressForceWrites)
+            : E_INVALIDARG;
         const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
         // A slow HID operation must not silently renew an already expired
@@ -1035,12 +1049,14 @@ void RunControlServer(
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    const bool diagnostics =
-        argc == 2 &&
+    const bool watchdogTest =
+        argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-test") == 0;
+    const bool diagnostics = watchdogTest ||
+        (argc == 2 &&
         (wcscmp(argv[1], L"--diagnostics") == 0 ||
-         wcscmp(argv[1], L"--diagnostics-no-force") == 0);
-    const bool suppressForceWrites =
-        argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0;
+         wcscmp(argv[1], L"--diagnostics-no-force") == 0));
+    const bool suppressForceWrites = watchdogTest ||
+        (argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0);
     const bool measureTiming =
         argc == 2 && wcscmp(argv[1], L"--timing") == 0;
     const bool deduplicateConstant =
@@ -1049,7 +1065,7 @@ int wmain(int argc, wchar_t** argv) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
                L"[--diagnostics|--diagnostics-no-force|--timing|"
-               L"--experimental-constant-dedup]\n";
+               L"--experimental-constant-dedup|--diagnostics-watchdog-test]\n";
         return 2;
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -1062,17 +1078,16 @@ int wmain(int argc, wchar_t** argv) {
 
     BrokerState state;
     state.device.EnableConstantDedup(deduplicateConstant);
-    std::jthread controlThread(
-        [&state, security, diagnostics](std::stop_token stop) {
-            RunControlServer(
-                state,
-                security,
-                diagnostics,
-                stop);
-        });
+    std::jthread controlThread;
+    if (!watchdogTest) {
+        controlThread = std::jthread(
+            [&state, security, diagnostics](std::stop_token stop) {
+                RunControlServer(state, security, diagnostics, stop);
+            });
+    }
     for (;;) {
         const auto pipe = CreateNamedPipeW(
-            dfgt::ipc::PipeName,
+            watchdogTest ? dfgt::ipc::WatchdogTestPipeName : dfgt::ipc::PipeName,
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
@@ -1098,7 +1113,8 @@ int wmain(int argc, wchar_t** argv) {
                 state,
                 diagnostics,
                 suppressForceWrites,
-                measureTiming);
+                measureTiming,
+                watchdogTest);
         }
         const BOOL disconnected = DisconnectNamedPipe(pipe);
         const DWORD disconnectError = disconnected ? ERROR_SUCCESS : GetLastError();
