@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'LegacyRegistryScope.ps1')
 $root = [IO.Path]::GetFullPath($BackupDirectory)
+Write-Verbose 'Verifying backup manifest and file hashes.'
 $check = & (Join-Path $PSScriptRoot 'Test-LegacyBackup.ps1') -BackupDirectory $root | ConvertFrom-Json
 if (-not $check.verified) { throw 'Backup verification failed.' }
 $snapshot = Get-Content -LiteralPath (Join-Path $root 'snapshot.json') -Raw | ConvertFrom-Json
@@ -18,8 +19,12 @@ $results = @(foreach ($name in $roots.Keys) {
     if ($record[0].status -ne 'exported') { throw 'Unexpected registry evidence status.' }
     $path = Join-Path (Join-Path $root 'registry') $name
     if ((Get-Item -LiteralPath $path).Length -gt 2097154) { throw 'Registry export too large.' }
+    Write-Verbose "Reading and hashing $name."
     $bytes = [IO.File]::ReadAllBytes($path)
-    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    if ($bytes.Length -gt 2097154) { throw 'Registry export too large.' }
+    $stream = [IO.MemoryStream]::new([byte[]]$bytes, $false)
+    try { $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+    finally { $stream.Dispose() }
     if ($bytes.Length -ne $record[0].length -or $hash -ne $record[0].sha256) {
         throw 'Registry export changed after verification.'
     }
@@ -27,7 +32,9 @@ $results = @(foreach ($name in $roots.Keys) {
         throw 'Expected UTF-16LE registry export with BOM.'
     }
     $text = [Text.UnicodeEncoding]::new($false,$true,$true).GetString($bytes,2,$bytes.Length-2)
+    Write-Verbose "Parsing $name ($($bytes.Length) bytes)."
     $scope = Test-LegacyRegistryExportText -Text $text -ExpectedRoot $roots[$name]
+    Write-Verbose "Completed $name."
     [ordered]@{
         file = $name; status = 'exported'; scopeChecked = $true
         sectionCount = $scope.sectionCount; valueCount = $scope.valueCount; valueTypes = $scope.valueTypes

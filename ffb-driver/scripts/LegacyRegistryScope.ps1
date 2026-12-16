@@ -16,12 +16,25 @@ function Test-LegacyRegistryExportText {
     if ($ExpectedRoot -notin @((Get-LegacyRegistryRoots).Values)) {
         throw 'Registry root not allowlisted.'
     }
-    if ($Text.Length -gt 1048576 -or $Text -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $timeout = [TimeSpan]::FromMilliseconds(100)
+    $options = [Text.RegularExpressions.RegexOptions]::CultureInvariant -bor [Text.RegularExpressions.RegexOptions]::IgnoreCase
+    $control = [regex]::new('[\x00-\x08\x0B\x0C\x0E-\x1F]', $options, $timeout)
+    $section = [regex]::new('^\[([^\[\]]+)\]$', $options, $timeout)
+    $statement = [regex]::new('^(@|"(?:[^"\\]|\\["\\])*")=(.*)$', $options, $timeout)
+    $quoted = [regex]::new('^"(?:[^"\\]|\\["\\])*"$', $options, $timeout)
+    $dword = [regex]::new('^dword:[0-9a-f]{8}$', $options, $timeout)
+    $hex = [regex]::new('^(hex(?:\((?:0|1|2|3|4|7|b)\))?):(.*)$', $options, $timeout)
+    $hexChunk = [regex]::new('^[0-9a-f]{2}(?:,[0-9a-f]{2})*$', $options, $timeout)
+    $unescape = [regex]::new('\\(["\\])', $options, $timeout)
+    if ($Text.Length -gt 1048576 -or $control.IsMatch($Text)) {
         throw 'Oversized or invalid registry text.'
     }
-    $lines = @($Text -split '\r?\n')
-    if ($lines.Count -lt 2 -or $lines[0] -cne 'Windows Registry Editor Version 5.00') {
-        throw 'Unexpected registry export header.'
+    # The only accepted line separator is LF or CRLF.
+    $lines = $Text.Split([char]10)
+    if ($lines.Count -lt 2 -or $lines.Count -gt 65536 -or
+        $lines[0].TrimEnd([char]13) -cne 'Windows Registry Editor Version 5.00') {
+        throw 'Unexpected registry export header or line count.'
     }
     $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -29,10 +42,13 @@ function Test-LegacyRegistryExportText {
     $valueCount = 0
     $types = [ordered]@{ string = 0; dword = 0; binary = 0; typedHex = 0 }
     for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($clock.ElapsedMilliseconds -gt 10000) { throw 'Registry parser time budget exceeded.' }
         $line = $lines[$i].Trim()
+        if ($line.Length -gt 32768 -or $line.Contains([char]13)) { throw 'Invalid registry line length or separator.' }
         if ($line.Length -eq 0) { continue }
-        if ($line -match '^\[([^\[\]]+)\]$') {
-            $key = $Matches[1]
+        $match = $section.Match($line)
+        if ($match.Success) {
+            $key = $match.Groups[1].Value
             if ($key -ne $ExpectedRoot -and
                 -not $key.StartsWith($ExpectedRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'Registry section outside allowed root or deletion directive.'
@@ -40,6 +56,7 @@ function Test-LegacyRegistryExportText {
             if ($key.EndsWith('\') -or $key.Contains('\\') -or -not $keys.Add($key)) {
                 throw 'Invalid or duplicate registry section.'
             }
+            if ($keys.Count -gt 4096) { throw 'Registry export exceeds scope limits.' }
             if ($null -eq $current -and $key -ne $ExpectedRoot) {
                 throw 'Registry export must begin with its exact root.'
             }
@@ -47,41 +64,53 @@ function Test-LegacyRegistryExportText {
             $names.Clear()
             continue
         }
-        if ($null -eq $current -or $line -notmatch '^(@|"(?:[^"\\]|\\["\\])*")=(.*)$') {
+        $match = $statement.Match($line)
+        if ($null -eq $current -or -not $match.Success) {
             throw 'Unexpected registry statement.'
         }
-        $name = $Matches[1]
-        $value = $Matches[2]
+        $name = $match.Groups[1].Value
+        $value = $match.Groups[2].Value
         if ($name -eq '@' -or $name -eq '""') { $name = '' }
-        else { $name = [regex]::Replace($name.Substring(1,$name.Length-2), '\\(["\\])', '$1') }
+        else { $name = $unescape.Replace($name.Substring(1,$name.Length-2), '$1') }
         if (-not $names.Add($name)) { throw 'Duplicate registry value.' }
-        if ($value -match '^"(?:[^"\\]|\\["\\])*"$') {
+        if ($quoted.IsMatch($value)) {
             $types.string++
         }
-        elseif ($value -match '^dword:[0-9a-fA-F]{8}$') {
+        elseif ($dword.IsMatch($value)) {
             $types.dword++
         }
-        elseif ($value -match '^(hex(?:\((?:0|1|2|3|4|7|b)\))?):(.*)$') {
-            $kind = $Matches[1]
-            $data = $Matches[2]
-            while ($data.EndsWith('\')) {
-                if (-not $data.EndsWith(',\') -or ++$i -ge $lines.Count) {
-                    throw 'Invalid registry hex continuation.'
+        else {
+            $match = $hex.Match($value)
+            if (-not $match.Success) { throw 'Unsupported registry value or deletion directive.' }
+            $kind = $match.Groups[1].Value
+            $data = $match.Groups[2].Value
+            $continued = $false
+            # Validate each physical chunk once; never concatenate the value.
+            # Explicit index advancement avoids expression-side effects.
+            while ($true) {
+                if ($clock.ElapsedMilliseconds -gt 10000) { throw 'Registry parser time budget exceeded.' }
+                $more = $data.EndsWith('\')
+                if ($more) {
+                    if (-not $data.EndsWith(',\')) { throw 'Invalid registry hex continuation.' }
+                    $chunk = $data.Substring(0,$data.Length-2)
                 }
-                $next = $lines[$i].Trim()
-                if ($next -notmatch '^[0-9a-fA-F]{2}(?:,[0-9a-fA-F]{2})*(?:,\\)?$') {
-                    throw 'Invalid registry hex continuation.'
+                else { $chunk = $data }
+                if ($chunk.Length -gt 32768 -or
+                    ($chunk.Length -eq 0 -and ($more -or $continued)) -or
+                    ($chunk.Length -gt 0 -and -not $hexChunk.IsMatch($chunk))) {
+                    if ($continued -or $more) { throw 'Invalid registry hex continuation.' }
+                    throw 'Invalid registry hex data.'
                 }
-                $data = $data.Substring(0,$data.Length-1) + $next
-            }
-            if ($data -notmatch '^(?:[0-9a-fA-F]{2}(?:,[0-9a-fA-F]{2})*)?$') {
-                throw 'Invalid registry hex data.'
+                if (-not $more) { break }
+                $i = $i + 1
+                if ($i -ge $lines.Count) { throw 'Invalid registry hex continuation.' }
+                $data = $lines[$i].Trim()
+                $continued = $true
             }
             if ($kind -eq 'hex') { $types.binary++ } else { $types.typedHex++ }
         }
-        else { throw 'Unsupported registry value or deletion directive.' }
         $valueCount++
-        if ($valueCount -gt 16384 -or $keys.Count -gt 4096) { throw 'Registry export exceeds scope limits.' }
+        if ($valueCount -gt 16384) { throw 'Registry export exceeds scope limits.' }
     }
     if ($keys.Count -eq 0 -or -not $keys.Contains($ExpectedRoot)) {
         throw 'Expected registry root missing.'
