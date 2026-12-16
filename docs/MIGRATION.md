@@ -202,6 +202,24 @@ filter bindings, COM registration and device input. Keep the original vendor
 installer and a tested independent system recovery image. Do not weaken
 Windows security settings to make old drivers load.
 
+## Isolated package restaging (experimental)
+
+The default invocation of `Restore-LegacyPackageStaging.ps1` with both backup
+directories is read-only. It selects only missing original INF families and
+validates exact archive INF paths. Matching installed packages are not
+overwritten. Execution requires explicit Execute and IsolatedRecoveryTest
+switches and confirmation; these are operator assertions, not proof that
+the machine is isolated. Do not execute on the reference physical PC yet.
+Use a disposable Windows test environment with its own verified backups
+and independent recovery image. The script rechecks the complete plan
+after confirmation, requires the wheel disconnected and uses the fixed
+System32 PnPUtil path with /add-driver only, without /install, force or reboot.
+Verify the resulting published INF and stop on error or changed evidence.
+Staging may affect future driver selection. It is not complete rollback:
+root device recreation, device/filter bindings and scoped registry recovery
+remain unimplemented. No old driver is loaded by CI. The fixture tests
+exercise candidate selection and path validation, not actual staging.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller
