@@ -3,6 +3,25 @@
 Migration changes kernel driver packages and should be treated as a reversible
 system operation.
 
+## Read-only inventory
+
+Run the inventory before changing any driver packages, preferably with the wheel
+connected and the normal peripherals present:
+
+```powershell
+.\scripts\Get-LegacyMigrationInventory.ps1
+```
+
+The report identifies wheel-bound OEM packages and possible legacy WmBEnum
+root-bus packages separately from unrelated G HUB packages. OEM numbers vary
+between machines. Shared bindings, ambiguous evidence and HidHide are
+reported for manual review. The inventory never authorizes removal, and cannot
+rule out unbound packages or indirect dependencies. Redact device instance
+IDs before sharing the JSON publicly.
+
+The existing removal script does not yet support automatic legacy bus removal;
+do not add a bus package manually to its backup manifest.
+
 ## Before migration
 
 - Confirm the device is exactly `VID_046D&PID_C29A`.
