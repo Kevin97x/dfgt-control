@@ -111,6 +111,16 @@ int main() {
     Expect("select-dfgt-native", (*mode)[1],
         OutputReport{0x00, 0xF8, 0x09, 0x03, 0x01, 0, 0, 0});
 
-    std::cout << "{\"protocolVectors\":17,\"nativeModeIdentityChecks\":11,\"passed\":true}\n";
+    // Revision observed on physical DFGT hardware in native mode.
+    require(Classify(0x046D, 0xC29A, 0x1322) == Identity::NativePid,
+        "observed-native-revision");
+    require(Classify(0x046D, 0xC294, 0x1322) == Identity::CompatibilityCandidate,
+        "observed-revision-dfex-candidate");
+    require(Classify(0x046D, 0xC298, 0x1322) == Identity::CompatibilityCandidate,
+        "observed-revision-dfp-candidate");
+    require(!BuildNativeModeReports(0x046D, 0xC29A, 0x1322),
+        "observed-native-no-switch");
+
+    std::cout << "{\"protocolVectors\":17,\"nativeModeIdentityChecks\":15,\"passed\":true}\n";
     return 0;
 }
