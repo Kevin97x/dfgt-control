@@ -258,6 +258,25 @@ intentionally refuses other registry types or wrapped values; it is not
 a general REG importer. Actual scoped recovery and rollback testing
 remain separate.
 
+### OEM metadata recovery rehearsal
+
+The reference PC's typed comparison matched all 88 sections and 163
+values in the four original exports. The two OEM exports comprise 84
+sections and 157 values; the shared Logitech COM exports remain untouched.
+
+Test-LegacyRegistryRecovery.ps1 defaults to a read-only preparation.
+With explicit -Execute and ShouldProcess approval it reconstructs the
+two verified OEM models in a unique inert HKCU Software test branch,
+simulates deletion of OEMForceFeedback and the known installer pedal
+label changes, restores only those fields and compares the entire
+reconstructed trees byte-for-byte for supported values. The test branch
+is removed in finally. It never writes to the actual OEM or COM roots,
+installs a driver, or starts a broker. CI uses synthetic fixtures; the
+reference backup rehearsal requires explicit user approval. A rehearsal
+is not full rollback, nor proof that an old kernel driver can load.
+A disposable Windows VM with a tested snapshot is still required for
+installation/removal/recovery integration.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller
