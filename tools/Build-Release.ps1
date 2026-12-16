@@ -61,7 +61,8 @@ Invoke-Checked cmake @(
     'DfgtTimingSamplesTests',
     'DfgtConstantReportCacheTests',
     'DfgtDeviceBindingCandidates',
-    'DfgtHidCapabilities')
+    'DfgtHidCapabilities',
+    'DfgtNativeModeProbe')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -86,6 +87,8 @@ if (-not $SkipTests) {
         Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
         Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
         Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtNativeModeProbe.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtNativeModeProbe.exe') @('--expect-no-wheel')
     }
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),

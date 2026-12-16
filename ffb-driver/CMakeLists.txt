@@ -166,3 +166,12 @@ target_compile_options(DfgtHidCapabilities PRIVATE /W4 /WX /permissive- /guard:c
 target_link_options(DfgtHidCapabilities PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(DfgtHidCapabilities PRIVATE hid setupapi)
 set_target_properties(DfgtHidCapabilities PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Opt-in one-shot lab probe; not installed or automatically executed.
+add_executable(DfgtNativeModeProbe tests/NativeModeProbe.cpp)
+target_compile_features(DfgtNativeModeProbe PRIVATE cxx_std_20)
+target_compile_definitions(DfgtNativeModeProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtNativeModeProbe PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtNativeModeProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtNativeModeProbe PRIVATE hid setupapi)
+set_target_properties(DfgtNativeModeProbe PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
