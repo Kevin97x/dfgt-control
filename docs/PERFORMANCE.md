@@ -105,3 +105,52 @@ delivery behavior. These values establish an application-visible reference
 only; they do not measure USB bus rate, driver-wide CPU cost, physical
 input latency or force-feedback response. A controlled repeat with comparable
 motion and documented security configuration is needed after migration.
+
+## Isolated IPC experiment
+
+`DfgtIpcLatencyBenchmark` compares a 5 ms polling receiver with an
+overlapped event-driven receiver on a separate local test pipe, using the
+same message size as the FFB request. It records QPC time from immediately
+before client write to receiver completion, with warmup and 200 samples per
+mode. No device handle, real broker, game, force command or driver change
+is involved. Results include OS scheduling and cannot be equated to actual
+production dispatch or end-to-end motor latency. The CI smoke test checks
+transport correctness, not a timing threshold. Compile and run on the same
+reference PC before changing production IPC.
+
+## Wheel experience backlog
+
+- Audit effect fidelity (constant, spring, damper, friction, periodic effects,
+  envelopes and gain), with bounded output and safe stop behavior.
+- Validate steering center and linearity, 900-degree range, pedal mapping,
+  deadzone and calibration repeatability before offering optional tuning.
+- Prefer game-specific profiles, predictable gain settings and clear
+  connection/error status. Avoid excessive filtering that adds input delay.
+- Evaluate clipping, oscillation, abrupt torque transitions and sustained
+  force under controlled physical testing. Do not overdrive the stock motor
+  or raise electrical limits; mechanical refurbishment is not proof of
+  increased safe torque or thermal capacity.
+- Test sleep/resume, USB disconnect/reconnect, game crash, profile changes
+  and concurrent G HUB use. Preserve fail-safe, security and compatibility
+  requirements before increasing performance.
+
+## OEM compatibility first
+
+Preserve the native DFGT identity (046D:C29A), original axis/button mapping,
+DirectInput behavior and supported range. Do not impersonate a newer wheel
+or alter its capabilities merely to match a game preset. OEM behavior is
+the reference, not a claim that the replacement already achieves parity.
+
+Plan an OEM Classic default profile and an optional DFGT Enhanced profile.
+Additional compensation, response curves, filtering and other behavior
+changes must be independently configurable and reversible, default off
+until validated. Transport, reliability and security improvements may be
+shared by both profiles after regression testing. Compare existing game
+recognition, bindings, effect behavior and Logitech SDK dependencies
+before claiming compatibility. No increase to electrical or torque limits.
+
+Prioritize repeatable effect mixing and slot ownership tests, clipping
+telemetry, redundant HID report elimination without dropping stop or
+heartbeat semantics, calibration and opt-in minimum-force compensation.
+Validate physical behavior on the refurbished wheel rather than assuming
+its friction or safe force limits. Preserve a safe rollback path.

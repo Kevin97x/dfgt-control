@@ -116,3 +116,14 @@ target_link_libraries(DfgtRawInputBaseline PRIVATE user32)
 set_target_properties(DfgtRawInputBaseline PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_test(NAME raw-input-statistics COMMAND DfgtRawInputBaseline --self-test)
+
+# Isolated named-pipe performance experiment, no hardware or real broker.
+add_executable(DfgtIpcLatencyBenchmark tests/IpcLatencyBenchmark.cpp)
+target_compile_features(DfgtIpcLatencyBenchmark PRIVATE cxx_std_20)
+target_compile_definitions(DfgtIpcLatencyBenchmark PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtIpcLatencyBenchmark PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtIpcLatencyBenchmark PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+set_target_properties(DfgtIpcLatencyBenchmark PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_test(NAME ipc-latency-smoke COMMAND DfgtIpcLatencyBenchmark --self-test)
+set_tests_properties(ipc-latency-smoke PROPERTIES TIMEOUT 30)
