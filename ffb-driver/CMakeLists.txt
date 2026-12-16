@@ -157,3 +157,12 @@ target_compile_options(DfgtDeviceBindingCandidates PRIVATE /W4 /WX /permissive- 
 target_link_options(DfgtDeviceBindingCandidates PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(DfgtDeviceBindingCandidates PRIVATE setupapi)
 set_target_properties(DfgtDeviceBindingCandidates PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Read-only report capabilities for the observed wheel identities.
+add_executable(DfgtHidCapabilities tests/HidCapabilities.cpp)
+target_compile_features(DfgtHidCapabilities PRIVATE cxx_std_20)
+target_compile_definitions(DfgtHidCapabilities PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtHidCapabilities PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtHidCapabilities PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtHidCapabilities PRIVATE hid setupapi)
+set_target_properties(DfgtHidCapabilities PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
