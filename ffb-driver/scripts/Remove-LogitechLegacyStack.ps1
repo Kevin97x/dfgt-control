@@ -53,6 +53,7 @@ if ($packageNames.Count -eq 0 -or $packageNames.Count -gt 2 -or
 }
 
 . (Join-Path $PSScriptRoot 'LegacyRemovalEvidence.ps1')
+Assert-LegacyHistoricalMigrationScopeCurrent
 function Assert-CurrentWheelPackage {
     param([string]$PackageName)
     $evidence = @($snapshot.packageEvidence | Where-Object publishedName -eq $PackageName)
@@ -110,6 +111,7 @@ if ($PSCmdlet.ShouldProcess(
                 Where-Object InstanceId -like '*VID_046D&PID_C29A*').Count -gt 0) {
             throw 'The DFGT was reconnected; stopping migration.'
         }
+        Assert-LegacyHistoricalMigrationScopeCurrent
         Assert-CurrentWheelPackage -PackageName $packageName
         # Do not force removal or uninstall devices. If Windows refuses, stop.
         & pnputil.exe /delete-driver $packageName
