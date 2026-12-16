@@ -129,3 +129,156 @@ foreach ($root in $oemRoots) {
 }
 Assert-NoDevice
 Write-Host 'Hosted installation/repair/uninstallation lifecycle passed. No legacy driver restoration or hardware test performed.'
+
+
+# Second lifecycle: actual installer and uninstaller against synthetic
+# legacy metadata. This code is intentionally CI-only, not a restore tool.
+. (Join-Path $package 'scripts\LegacyRegistryScope.ps1')
+. (Join-Path $package 'scripts\LegacyRegistryRehearsal.ps1')
+$originalRoots = Get-LegacyRegistryRoots
+$fixtureFiles = @('dfgt-oem.reg','dfgt-oem-user.reg')
+$installerExports = @('oem-before.reg','oem-user-before.reg')
+$registryPath = 'SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C29A'
+$hiveKinds = @([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryHive]::CurrentUser)
+
+function Set-SyntheticSection {
+    param([Microsoft.Win32.RegistryKey]$Hive,$Entry)
+    # Fixed synthetic fixture paths only; no arbitrary backup data or roots.
+    if ($Hive.Name -notin @('HKEY_LOCAL_MACHINE','HKEY_CURRENT_USER') -or
+        $Entry.relativeKey -notin @('','Axes','Axes\1','Axes\2','Buttons','Buttons\0',
+            'OEMForceFeedback','OEMForceFeedback\Effects','OEMForceFeedback\Effects\Fixture')) {
+        throw 'Unexpected synthetic fixture section.'
+    }
+    $target = if ($Entry.relativeKey -eq '') { $registryPath } else { $registryPath + '\' + $Entry.relativeKey }
+    $key = $Hive.CreateSubKey($target)
+    try {
+        foreach ($item in $Entry.values) {
+            if ($item.kind -notin @([Microsoft.Win32.RegistryValueKind]::String,[Microsoft.Win32.RegistryValueKind]::Binary)) {
+                throw 'Unexpected synthetic value type.'
+            }
+            $key.SetValue($item.name,$item.value,$item.kind)
+        }
+    }
+    finally { $key.Dispose() }
+}
+
+# Clean lifecycle has already checked that any remaining OEM parent is empty.
+Assert-NoDevice
+Assert-NoAutostart
+foreach ($path in @($installRoot,$shortcut) + $classes + $legacyClasses) {
+    if (Test-Path -LiteralPath $path) { throw 'Synthetic lifecycle requires clean install scope.' }
+}
+$fixtureModels = @()
+for ($i = 0; $i -lt 2; $i++) {
+    $root = $originalRoots[$fixtureFiles[$i]]
+    $text = @"
+Windows Registry Editor Version 5.00
+
+[$root]
+"Fixture"="Synthetic scope $i"
+"Flags"=hex:01,02,ff
+
+[$root\Axes]
+
+[$root\Axes\1]
+@="Combined pedals"
+"Attributes"=hex:03,04
+
+[$root\Axes\2]
+@="Accelerator"
+"Attributes"=hex:05,06
+
+[$root\Buttons]
+
+[$root\Buttons\0]
+@="Unchanged synthetic button"
+
+[$root\OEMForceFeedback]
+"CLSID"="$legacy"
+"Attributes"=hex:01,02,03
+
+[$root\OEMForceFeedback\Effects]
+
+[$root\OEMForceFeedback\Effects\Fixture]
+@="Synthetic legacy effect"
+"Attributes"=hex:aa,bb,cc
+"@
+    $model = ConvertTo-LegacyRegistryModel -Text $text -ExpectedRoot $root
+    $fixtureModels += $model
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveKinds[$i],[Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $existing = $hive.OpenSubKey($registryPath,$false)
+        if ($null -ne $existing) {
+            try {
+                Assert-True ($existing.ValueCount -eq 0 -and $existing.SubKeyCount -eq 0) 'Synthetic fixture root empty'
+            }
+            finally { $existing.Dispose() }
+        }
+        foreach ($entry in $model.sections) { Set-SyntheticSection -Hive $hive -Entry $entry }
+        $null = Assert-LegacyRehearsalMatch -Model $model -Hive $hive -Path $registryPath
+    }
+    finally { $hive.Dispose() }
+}
+$fixtureBackupRoot = Join-Path $env:RUNNER_TEMP ('DfgtFixtureLifecycle-' + [guid]::NewGuid().ToString('N'))
+$first = & $install -BackupRoot $fixtureBackupRoot -Confirm:$false | ConvertFrom-Json
+Assert-True ($first.changed) 'Install over synthetic legacy OEM metadata'
+$initialManifest = Assert-Installed
+Assert-True ($initialManifest.backup -eq $first.backup) 'Initial synthetic backup reference'
+$originalHashes = @()
+foreach ($file in $installerExports) {
+    $originalHashes += (Get-FileHash -LiteralPath (Join-Path $first.backup $file) -Algorithm SHA256).Hash
+}
+$repair = & $install -BackupRoot $fixtureBackupRoot -Repair -Confirm:$false | ConvertFrom-Json
+Assert-True ($repair.changed) 'Repair over synthetic legacy metadata'
+$repairedManifest = Assert-Installed
+Assert-True ($repairedManifest.backup -eq $first.backup) 'Repair preserves synthetic original backup'
+for ($i = 0; $i -lt 2; $i++) {
+    Assert-True ((Get-FileHash -LiteralPath (Join-Path $first.backup $installerExports[$i]) -Algorithm SHA256).Hash -eq $originalHashes[$i]) 'Original export unchanged by repair'
+}
+$removed = & $uninstall -Confirm:$false | ConvertFrom-Json
+Assert-True ($removed.removed) 'Uninstall over synthetic legacy metadata'
+Assert-NoAutostart
+foreach ($path in @($installRoot,$shortcut) + $classes + $legacyClasses) {
+    if (Test-Path -LiteralPath $path) { throw "Unexpected lifecycle artifact: $path" }
+}
+Assert-NoDevice
+for ($i = 0; $i -lt 2; $i++) {
+    $model = $fixtureModels[$i]
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveKinds[$i],[Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $after = Compare-LegacyRegistryModel -Model $model -Hive $hive -RootPath $registryPath
+        Assert-True ($after.missingKeys -eq 3 -and $after.missingValues -eq 4 -and
+            $after.differingValues -eq 1 -and $after.extraValues -eq 0 -and
+            $after.extraChildKeys -eq 0 -and $after.matchingKeys -eq 6 -and
+            $after.matchingValues -eq 6) 'Actual uninstall leaves only expected OEM differences'
+        # Decode the real installer-generated export, not the original
+        # fixture text. Restore only removed force-feedback metadata and
+        # default pedal labels. Never restore shared COM registrations.
+        $export = Join-Path $first.backup $installerExports[$i]
+        $decoded = ConvertTo-LegacyRegistryModel -Text (Get-Content -LiteralPath $export -Raw) -ExpectedRoot $originalRoots[$fixtureFiles[$i]]
+        Assert-True ($decoded.sections.Count -eq $model.sections.Count -and $decoded.valueCount -eq $model.valueCount) 'Installer export contains full synthetic model'
+        foreach ($entry in $decoded.sections) {
+            if ($entry.relativeKey -eq 'OEMForceFeedback' -or
+                $entry.relativeKey.StartsWith('OEMForceFeedback\',[StringComparison]::OrdinalIgnoreCase)) {
+                Set-SyntheticSection -Hive $hive -Entry $entry
+            }
+            elseif ($entry.relativeKey -in @('Axes\1','Axes\2')) {
+                $default = @($entry.values | Where-Object name -eq '')
+                Assert-True ($default.Count -eq 1 -and $default[0].kind -eq [Microsoft.Win32.RegistryValueKind]::String) 'Original synthetic pedal label available'
+                $key = $hive.OpenSubKey(($registryPath + '\' + $entry.relativeKey),$true)
+                try { $key.SetValue('',$default[0].value,$default[0].kind) }
+                finally { $key.Dispose() }
+            }
+        }
+        $null = Assert-LegacyRehearsalMatch -Model $model -Hive $hive -Path $registryPath
+        $null = Assert-LegacyRehearsalMatch -Model $decoded -Hive $hive -Path $registryPath
+        Write-Host "PASS: Actual install/repair/uninstall and synthetic OEM metadata restore, scope $i"
+        # Delete only the known synthetic OEM fixture after exact comparison.
+        $hive.DeleteSubKeyTree($registryPath,$true)
+    }
+    finally { $hive.Dispose() }
+}
+foreach ($path in $oemRoots + $legacyClasses) {
+    Assert-True (-not (Test-Path -LiteralPath $path)) 'Synthetic fixture removed; shared COM absent'
+}
+Write-Host 'Hosted synthetic legacy metadata lifecycle passed. No vendor driver, COM activation or hardware test performed.'
