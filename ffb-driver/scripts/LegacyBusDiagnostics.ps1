@@ -47,3 +47,34 @@ function Invoke-LegacyDiagnosticCommand {
         output = $lines
     }
 }
+
+
+# Query historical identities independently of Win32_PnPSignedDriver. C294 is
+# a shared compatibility PID, not proof of a physical DFGT. Never authorize
+# deletion based on this classification.
+function Get-LegacyHistoricalTargets {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Devices,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$PresentIds
+    )
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($device in $Devices) {
+        $id = [string]$device.InstanceId
+        $role = if ($id -match '^(USB|HID)\\VID_046D&PID_C29A\\[^\\]+$') {
+            'native-wheel-identity'
+        } elseif ($id -match '^(USB|HID)\\VID_046D&PID_C294\\[^\\]+$') {
+            'shared-compatibility-identity'
+        } elseif ($id -match '^LogiDevice\\WmVirtualDevice\\[^\\]+$') {
+            'legacy-virtual-hid-identity'
+        } else { continue }
+        if ($seen.Add($id)) {
+            [ordered]@{
+                id = $id
+                role = $role
+                present = $id -in $PresentIds
+                removalAuthorized = $false
+            }
+        }
+    }
+}

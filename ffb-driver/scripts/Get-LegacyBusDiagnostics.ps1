@@ -24,6 +24,24 @@ $deviceReports = @(
         }
     }
 )
+# Capture known historical identities even if CIM omits disconnected bindings.
+$allDevices = @(Get-PnpDevice -ErrorAction Stop)
+$presentIds = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Select-Object -ExpandProperty InstanceId)
+$historicalReports = @(
+    foreach ($target in @(Get-LegacyHistoricalTargets -Devices $allDevices -PresentIds $presentIds)) {
+        [ordered]@{
+            target = $target
+            details = Invoke-LegacyDiagnosticCommand -File $pnputil -Arguments @(
+                '/enum-devices', '/instanceid', $target.id, '/deviceids', '/relations', '/services', '/stack', '/drivers'
+            )
+        }
+    }
+)
+# Full, unparsed native output: do not infer package ownership from localized labels.
+$driverStore = Invoke-LegacyDiagnosticCommand -File $pnputil -Arguments @('/enum-drivers', '/files')
+$allDeviceDependencies = Invoke-LegacyDiagnosticCommand -File $pnputil -Arguments @(
+    '/enum-devices', '/services', '/stack', '/relations'
+)
 $serviceReports = @(
     foreach ($name in @('WmBEnum','WmFilter','WmHidLo','WmXlCore','WmVirHid','HidHide')) {
         [ordered]@{
@@ -43,17 +61,20 @@ $classFilters = @(
     }
 )
 [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     readOnly = $true
     removalAuthorized = $false
     inventory = $inventory
     devices = $deviceReports
+    historicalDevices = $historicalReports
+    driverStore = $driverStore
+    allDeviceDependencies = $allDeviceDependencies
     services = $serviceReports
     hidClassFilters = $classFilters
     limitations = @(
         'Native output is localized and must be reviewed manually; nonzero exit codes are not proof that no dependencies exist.',
-        'Only observed candidate nodes, direct service dependencies and HID class filters are inspected. Other dependencies and unbound packages may exist.',
+        'Historical identities and raw global PnP/driver-store output are included for review; neither absence of matches nor an exit code of zero proves exclusive ownership. C294 is shared by multiple wheel models.',
         'No services, devices, drivers, registry settings or security policies are changed.',
-        'Device instance IDs and service paths can contain identifying information. Do not publish the unredacted report.'
+        'Global native output can include unrelated device IDs, driver names and paths. Keep the report local unless reviewed and redacted.'
     )
 } | ConvertTo-Json -Depth 12
