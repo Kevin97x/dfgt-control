@@ -13,10 +13,12 @@ if (-not $principal.IsInRole(
     throw 'Run the backup from an elevated PowerShell process.'
 }
 
+$presentIds = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Select-Object -ExpandProperty InstanceId)
 $dfgtDrivers = @(
-    Get-CimInstance Win32_PnPSignedDriver |
+    Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop |
         Where-Object {
-            $_.DeviceID -like '*VID_046D&PID_C29A*' -and
+            $_.DeviceID -match '^(USB|HID)\\VID_046D&PID_C29A\\' -and
+            $_.DeviceID -in $presentIds -and
             $_.InfName -match '^oem[0-9]+\.inf$'
         }
 )
@@ -31,7 +33,7 @@ if ($dfgtDrivers | Where-Object {
 $packageNames = @($dfgtDrivers.InfName | Sort-Object -Unique)
 
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$backup = Join-Path $BackupRoot $timestamp
+$backup = Join-Path $BackupRoot ($timestamp + '-' + [guid]::NewGuid().ToString('N'))
 $packages = Join-Path $backup 'driver-packages'
 $registry = Join-Path $backup 'registry'
 New-Item -ItemType Directory -Path $packages, $registry -Force | Out-Null
@@ -54,7 +56,7 @@ foreach ($packageName in $packageNames) {
         throw "Could not export driver package $packageName."
     }
     $resolvedDestination = [IO.Path]::GetFullPath($destination).TrimEnd('\')
-    $exportedFiles = @(Get-ChildItem $destination -File -Recurse)
+    $exportedFiles = @(Get-ChildItem -LiteralPath $destination -File -Recurse -Force)
     if (-not ($exportedFiles | Where-Object Extension -eq '.inf')) {
         throw "Exported package $packageName contains no INF file."
     }
@@ -76,7 +78,7 @@ foreach ($packageName in $packageNames) {
         }
     )
     $boundToPackage = @(
-        Get-CimInstance Win32_PnPSignedDriver |
+        Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop |
             Where-Object InfName -eq $packageName |
             Select-Object DeviceName, DeviceID, InfName, DriverVersion,
                 DriverProviderName
@@ -95,6 +97,10 @@ $registryExports = @(
         File = 'dfgt-oem.reg'
     },
     @{
+        Key = 'HKCU\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C29A'
+        File = 'dfgt-oem-user.reg'
+    },
+    @{
         Key = 'HKLM\SOFTWARE\Classes\CLSID\{8D533A4E-7A5F-11D3-8297-0050DA1A72D3}'
         File = 'logitech-ffb-com-x64.reg'
     },
@@ -103,17 +109,35 @@ $registryExports = @(
         File = 'logitech-ffb-com-x86.reg'
     }
 )
-foreach ($item in $registryExports) {
-    & reg.exe query $item.Key *> $null
-    if ($LASTEXITCODE -ne 0) { continue }
-    & reg.exe export $item.Key (Join-Path $registry $item.File) /y | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not export registry key $($item.Key)."
+$registryEvidence = @(
+    foreach ($item in $registryExports) {
+        $providerPath = 'Registry::' + ($item.Key -replace '^HKLM\\', 'HKEY_LOCAL_MACHINE\' -replace '^HKCU\\', 'HKEY_CURRENT_USER\')
+        $exists = Test-Path -LiteralPath $providerPath -ErrorAction Stop
+        if ($exists) {
+            $exportPath = Join-Path $registry $item.File
+            & reg.exe export $item.Key $exportPath /y | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Could not export registry key $($item.Key)."
+            }
+            [ordered]@{
+                key = $item.Key
+                file = $item.File
+                status = 'exported'
+                length = (Get-Item -LiteralPath $exportPath).Length
+                sha256 = (Get-FileHash -LiteralPath $exportPath -Algorithm SHA256).Hash
+            }
+        }
+        else {
+            [ordered]@{ key = $item.Key; file = $item.File; status = 'absent'; length = 0; sha256 = $null }
+        }
     }
-}
+)
 
 $snapshot = [ordered]@{
     schemaVersion = 2
+    backupEvidenceVersion = 1
+    windowsBuild = [string](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).BuildNumber
+    registryEvidence = $registryEvidence
     capturedAt = (Get-Date).ToString('o')
     computer = $env:COMPUTERNAME
     account = $identity.Name
@@ -129,4 +153,6 @@ $snapshot = [ordered]@{
     ($snapshot | ConvertTo-Json -Depth 8),
     [Text.UTF8Encoding]::new($false))
 
+# A failed verification leaves the export on disk but refuses to report success.
+& (Join-Path $PSScriptRoot 'Test-LegacyBackup.ps1') -BackupDirectory $backup | Out-Null
 $snapshot | ConvertTo-Json -Depth 8
