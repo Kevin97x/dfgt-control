@@ -232,6 +232,11 @@ This is structural validation, not semantic approval of values or COM
 server paths. The original Logitech CLSID may be shared by other devices.
 Actual restoration and post-restore checks remain separate, and the
 arbitrary registry import remains disabled.
+The parser validates wrapped hex data one line at a time, limits line counts
+and lengths, uses explicit regex timeouts and a per-export parsing budget.
+Use -Verbose to identify the current file and stage if the audit fails.
+A physical report of a stalled audit prompted this change; its exact cause
+has not yet been established.
 
 ## Rollback
 
