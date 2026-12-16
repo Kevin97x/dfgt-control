@@ -194,3 +194,24 @@ after completion, oversized messages, a completion/cancellation race
 and rejection after writing a response. These tests are not a full
 broker or HID fault-injection suite; a truly stalled response and
 physical stop timing still need independent validation.
+
+## Opt-in production broker timing
+
+The separate `--timing` broker mode enables bounded QPC statistics without
+per-command diagnostic logging. It does NOT suppress motor writes and is
+not an instruction to run the broker against the original driver.
+Only successful constant, spring, damper and friction requests with
+successful response transfers are sampled. Processing starts after
+pipe read and maintenance have completed, and ends after ProcessMessage;
+throughAck additionally includes lease handling, response write and
+maintenance. It excludes time before server read completion and cannot
+measure motor response. Processing includes locks and synchronous HID
+calls, not software-only dispatch. Results are in QPC ticks; convert to
+milliseconds by multiplying by 1000 and dividing by frequencyHz.
+The first 4096 valid paired samples per connection are retained;
+overflow and invalid clock readings count as dropped. Failed commands
+and failed response transfers are excluded, so these distributions
+do not characterize faults. Sorting and output occur at session exit.
+No sampling by default. Hosted CI validates statistics only; overhead
+and physical measurements remain to be established. Do not start a
+second broker alongside the installed instance.

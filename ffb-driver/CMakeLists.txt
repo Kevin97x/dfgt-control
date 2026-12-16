@@ -135,3 +135,9 @@ target_compile_options(DfgtOverlappedPipeTests PRIVATE /W4 /WX /permissive- /gua
 target_link_options(DfgtOverlappedPipeTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME overlapped-pipe-safety COMMAND DfgtOverlappedPipeTests)
 set_tests_properties(overlapped-pipe-safety PROPERTIES TIMEOUT 20)
+
+add_executable(DfgtTimingSamplesTests tests/TimingSamplesTests.cpp)
+target_compile_features(DfgtTimingSamplesTests PRIVATE cxx_std_20)
+target_compile_options(DfgtTimingSamplesTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtTimingSamplesTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME bounded-timing-statistics COMMAND DfgtTimingSamplesTests)
