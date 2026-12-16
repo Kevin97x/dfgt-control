@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "../shared/DfgtReports.h"
+#include "../shared/DfgtNativeMode.h"
 
 namespace {
 
@@ -81,6 +82,45 @@ int main() {
         dfgt::reports::Damper(INT_MIN, INT_MIN, INT_MAX, INT_MAX),
         OutputReport{0x00, 0x41, 0x0C, 0x0F, 0x01, 0x0F, 0x01, 0xFF});
 
-    std::cout << "{\"protocolVectors\":15,\"passed\":true}\n";
+    using dfgt::native_mode::Classify;
+    using dfgt::native_mode::Identity;
+    using dfgt::native_mode::BuildNativeModeReports;
+    const auto require = [](bool condition, const char* name) {
+        if (!condition) {
+            std::cerr << name << " native-mode check failed\n";
+            std::exit(1);
+        }
+    };
+    require(Classify(0x046D, 0xC29A, 0x1300) == Identity::NativePid,
+        "native-pid");
+    require(Classify(0x046D, 0xC294, 0x1300) == Identity::CompatibilityCandidate,
+        "dfgt-compatibility-dfex");
+    require(Classify(0x046D, 0xC298, 0x1301) == Identity::CompatibilityCandidate,
+        "dfgt-compatibility-dfp");
+    require(!BuildNativeModeReports(0x046D, 0xC294, 0x0000), "unknown-revision");
+    require(!BuildNativeModeReports(0x046D, 0xC294, 0x1230), "g27");
+    require(!BuildNativeModeReports(0x046D, 0xC294, 0x1350), "g29-overlap-start");
+    require(!BuildNativeModeReports(0x046D, 0xC298, 0x1357), "g29-overlap-end");
+    require(!BuildNativeModeReports(0x046D, 0xC29A, 0x1300), "already-native");
+    require(!BuildNativeModeReports(0x046D, 0xC08B, 0x1300), "unrelated-mouse");
+    require(!BuildNativeModeReports(0x1234, 0xC294, 0x1300), "wrong-vendor");
+    const auto mode = BuildNativeModeReports(0x046D, 0xC294, 0x1300);
+    require(mode.has_value(), "candidate-reports");
+    Expect("revert-identity", (*mode)[0],
+        OutputReport{0x00, 0xF8, 0x0A, 0, 0, 0, 0, 0});
+    Expect("select-dfgt-native", (*mode)[1],
+        OutputReport{0x00, 0xF8, 0x09, 0x03, 0x01, 0, 0, 0});
+
+    // Revision observed on physical DFGT hardware in native mode.
+    require(Classify(0x046D, 0xC29A, 0x1322) == Identity::NativePid,
+        "observed-native-revision");
+    require(Classify(0x046D, 0xC294, 0x1322) == Identity::CompatibilityCandidate,
+        "observed-revision-dfex-candidate");
+    require(Classify(0x046D, 0xC298, 0x1322) == Identity::CompatibilityCandidate,
+        "observed-revision-dfp-candidate");
+    require(!BuildNativeModeReports(0x046D, 0xC29A, 0x1322),
+        "observed-native-no-switch");
+
+    std::cout << "{\"protocolVectors\":17,\"nativeModeIdentityChecks\":15,\"passed\":true}\n";
     return 0;
 }
