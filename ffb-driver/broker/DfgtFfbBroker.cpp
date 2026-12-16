@@ -781,12 +781,14 @@ int RunClient(
         const bool capture = timing && SessionTiming::IsForceCommand(message.command);
         const auto started = capture ? SessionTiming::Now() : -1;
         const bool previouslyActive = forceActive;
+        const auto commandStartTick = diagnostics ? GetTickCount64() : 0;
         const auto result = ProcessMessage(
             message,
             state,
             opened,
             forceActive,
             suppressForceWrites);
+        const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
         // A slow HID operation must not silently renew an already expired
         // active lease. This cannot interrupt the HID call itself.
@@ -806,7 +808,10 @@ int RunClient(
                 << L",\"command\":"
                 << static_cast<std::uint32_t>(message.command)
                 << L",\"value\":" << message.value
+                << L",\"auxiliary\":" << message.auxiliary
                 << L",\"result\":" << result
+                << L",\"startTickMs\":" << commandStartTick
+                << L",\"endTickMs\":" << commandEndTick
                 << L"}\n"
                 << std::flush;
         }
@@ -838,6 +843,7 @@ int RunClient(
         if (diagnostics) {
             std::wcout << L"{\"event\":\"response-status\",\"sequence\":"
                 << message.sequence << L",\"win32\":" << writeStatus
+                << L",\"tickMs\":" << GetTickCount64()
                 << L"}\n" << std::flush;
         }
         if (writeStatus != ERROR_SUCCESS) {
