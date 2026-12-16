@@ -105,3 +105,14 @@ target_link_libraries(DfgtAgent PRIVATE
     windowsapp)
 set_target_properties(DfgtAgent PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Standalone read-only diagnostic; never started automatically with hardware.
+add_executable(DfgtRawInputBaseline tests/RawInputBaseline.cpp)
+target_compile_features(DfgtRawInputBaseline PRIVATE cxx_std_20)
+target_compile_definitions(DfgtRawInputBaseline PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtRawInputBaseline PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtRawInputBaseline PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtRawInputBaseline PRIVATE user32)
+set_target_properties(DfgtRawInputBaseline PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_test(NAME raw-input-statistics COMMAND DfgtRawInputBaseline --self-test)
