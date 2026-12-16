@@ -86,6 +86,37 @@ This export does not replace the existing wheel/registry backup or an
 independent system backup. The real export and recovery must be verified
 on Windows before migration; the current automated tests use synthetic files.
 
+## Alternative: device-specific binding investigation (read-only)
+
+The original wheel INF supports other Logitech wheel identities, including
+C294 variants. Removing the shared package is not the preferred first
+experiment. Investigate selecting the signed Windows inbox driver only
+for the exact present C29A USB/HID nodes, while leaving original packages,
+historical nodes and G HUB untouched. Microsoft documents device-specific
+driver installation via DiInstallDevice; this investigation does not call
+it or select a driver. See:
+https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-device-installation-functions
+
+Build the standalone DfgtDeviceBindingCandidates target (x64) and run it
+with the native wheel connected. It enumerates local compatible driver
+nodes using SetupAPI, including normally excluded PnP candidates, and
+reports current INF/section/matching ID, candidate INF/section/provider
+and rank. No instance suffixes are printed. It never calls installation,
+removal, device restart, registry writes or HID output functions.
+The temporary device information set is released. Exit code 2 means the
+expected one USB plus one HID node was not observed; code 1 means an API
+or inventory error. Neither a matching name/provider nor rank proves
+signature, suitability, correct parent relation or future binding
+persistence. CI runs only the no-wheel enumeration path on hosted Windows.
+
+Before any actual rebind, establish exact physical USB/HID relationship,
+signed candidate identity, filter cleanup, security policy compatibility,
+reboot/replug persistence and a tested independent system recovery path.
+A package-preserving rebind may still leave old services loaded or
+reinstall the highest-ranked legacy driver when reconnecting. The current
+HVCI verifier intentionally still rejects running legacy services.
+Do not bypass the existing package removal gate or disable security.
+
 ## Before migration
 
 - Confirm the device is exactly `VID_046D&PID_C29A`.
