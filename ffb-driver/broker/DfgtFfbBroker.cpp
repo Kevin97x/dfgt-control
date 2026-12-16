@@ -525,14 +525,17 @@ HRESULT ProcessMessage(
                     message.value,
                     message.auxiliary)
                 : state.device.StopAll();
+            if (FAILED(result)) forceActive = true;
             state.lastResult = result;
             return result;
         }
     case Command::StopAll:
-        forceActive = false;
         {
             std::scoped_lock lock(state.mutex);
             const auto result = state.device.StopAll();
+            // A failed stop leaves the physical force state uncertain.
+            // Keep the lease armed so the watchdog can retry cleanup.
+            forceActive = FAILED(result);
             state.lastResult = result;
             return result;
         }
@@ -596,13 +599,15 @@ HRESULT ProcessMessage(
         {
             std::scoped_lock lock(state.mutex);
             state.ffbClientConnected = false;
-            const auto result = state.device.StopAll();
-            state.lastResult = result;
+            auto result = state.device.StopAll();
             if (!state.controlClientConnected) {
-                state.device.SetRange(900);
+                const auto rangeResult = state.device.SetRange(900);
+                if (SUCCEEDED(result) && FAILED(rangeResult)) result = rangeResult;
             }
+            state.lastResult = result;
+            forceActive = FAILED(result);
+            return result;
         }
-        return S_OK;
     default:
         return E_INVALIDARG;
     }
