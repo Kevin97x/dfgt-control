@@ -277,6 +277,21 @@ is not full rollback, nor proof that an old kernel driver can load.
 A disposable Windows VM with a tested snapshot is still required for
 installation/removal/recovery integration.
 
+### Hosted installation lifecycle with synthetic legacy metadata
+
+The reference PC's isolated OEM rehearsal restored all 84 keys and 157
+values exactly. Hosted CI additionally exercises the actual packaged
+installer, repair and uninstaller against a synthetic legacy OEM
+fixture in both registry hives. It checks the original export remains
+unchanged after repair, checks the exact expected differences after
+uninstall, then restores the affected metadata from the installer-generated
+exports and verifies typed equality with the synthetic baseline.
+This test is restricted to disposable GitHub-hosted Windows with no
+wheel or pre-existing legacy registrations. The test-only write code
+is not part of the redistributable package and must not be used on a
+personal machine. It does not activate COM, load vendor drivers,
+restore device bindings or implement production rollback.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller
