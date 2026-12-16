@@ -175,3 +175,12 @@ target_compile_options(DfgtNativeModeProbe PRIVATE /W4 /WX /permissive- /guard:c
 target_link_options(DfgtNativeModeProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(DfgtNativeModeProbe PRIVATE hid setupapi)
 set_target_properties(DfgtNativeModeProbe PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Isolated watchdog test client; no automatic execution or installation.
+add_executable(DfgtWatchdogProbe tests/WatchdogProbe.cpp)
+target_compile_features(DfgtWatchdogProbe PRIVATE cxx_std_20)
+target_compile_definitions(DfgtWatchdogProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtWatchdogProbe PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtWatchdogProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+set_target_properties(DfgtWatchdogProbe PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
