@@ -6,14 +6,14 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'LegacyPackageExport.ps1')
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if (-not [Environment]::Is64BitProcess -or
+if ($PSVersionTable.PSVersion.Major -lt 7 -or -not [Environment]::Is64BitProcess -or
     -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Use elevated 64-bit PowerShell.'
+    throw 'Use elevated 64-bit PowerShell 7 or later.'
 }
 
 # Structured DISM inventory includes packages without connected devices.
 # Do not parse localized PnPUtil labels or guess OEM package numbers.
-$plan = @(Get-LegacyPackageExportPlan -DriverStore @(Get-WindowsDriver -Online -ErrorAction Stop))
+$plan = @(Get-LegacyPackageExportPlan -DriverStore @(Get-LegacyDriverStoreInventory))
 if ($plan.Count -ne 3) { throw 'Incomplete legacy package export plan.' }
 $pnputil = Join-Path $env:SystemRoot 'System32\pnputil.exe'
 $root = [IO.Path]::GetFullPath($BackupRoot)
