@@ -1,7 +1,7 @@
 #include <windows.h>
 #include <iostream>
 #include <string>
-#include <thread>
+#include <array>
 #include "../shared/OverlappedPipe.h"
 
 namespace {
@@ -36,15 +36,28 @@ bool Run(unsigned scenario) {
     auto check = [&]() noexcept -> DWORD {
         ++checks;
         if (scenario == 2 && checks >= 3) return ERROR_TIMEOUT;
+        if (scenario == 4) return ERROR_TIMEOUT; // pre-submission refusal
+        if (scenario == 5 && checks >= 2) return ERROR_TIMEOUT; // completion refusal
+        if (scenario == 7 && checks == 2) {
+            // Complete the pending read while its maintenance callback is
+            // executing, then reject it. Cancellation may lose this race.
+            const DWORD payload = 4321;
+            DWORD written = 0;
+            if (!WriteFile(client.get(), &payload, sizeof(payload), &written, nullptr) ||
+                written != sizeof(payload)) return ERROR_WRITE_FAULT;
+            return ERROR_TIMEOUT;
+        }
+        if (scenario == 8 && checks >= 4) return ERROR_TIMEOUT; // response completion refusal
         return GetTickCount64() >= deadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
     };
     if (scenario == 3) {
         DisconnectNamedPipe(server.get());
-    } else if (scenario != 2) {
+    } else if (scenario != 2 && scenario != 7) {
         DWORD written = 0;
-        const DWORD payload = 1234;
-        const DWORD size = scenario == 1 ? 1u : static_cast<DWORD>(sizeof(payload));
-        if (!WriteFile(client.get(), &payload, size, &written, nullptr) ||
+        const std::array<DWORD, 2> payload{1234, 5678};
+        const DWORD size = scenario == 1 ? 1u : scenario == 6
+            ? static_cast<DWORD>(sizeof(payload)) : static_cast<DWORD>(sizeof(DWORD));
+        if (!WriteFile(client.get(), payload.data(), size, &written, nullptr) ||
             written != size) return false;
     }
     dfgt::pipe::Operation read;
@@ -53,10 +66,16 @@ bool Run(unsigned scenario) {
     if (scenario == 1) return status == ERROR_INVALID_DATA;
     if (scenario == 2) return status == ERROR_TIMEOUT && checks >= 3;
     if (scenario == 3) return status != ERROR_SUCCESS && status != ERROR_TIMEOUT;
+    if (scenario == 4) return status == ERROR_TIMEOUT && checks == 1 && value == 0;
+    if (scenario == 5) return status == ERROR_TIMEOUT && checks >= 2;
+    if (scenario == 6) return status == ERROR_MORE_DATA;
+    if (scenario == 7) return status == ERROR_TIMEOUT && checks >= 2;
     if (status != ERROR_SUCCESS || value != 1234 || checks < 2) return false;
     dfgt::pipe::Operation write;
-    if (write.Transfer(server.get(), true, &value,
-        static_cast<DWORD>(sizeof(value)), check) != ERROR_SUCCESS) return false;
+    const auto writeStatus = write.Transfer(server.get(), true, &value,
+        static_cast<DWORD>(sizeof(value)), check);
+    if (scenario == 8) return writeStatus == ERROR_TIMEOUT && checks >= 4;
+    if (writeStatus != ERROR_SUCCESS) return false;
     DWORD bytes = 0;
     DWORD response = 0;
     return ReadFile(client.get(), &response, static_cast<DWORD>(sizeof(response)),
@@ -64,12 +83,12 @@ bool Run(unsigned scenario) {
 }
 }
 int main() {
-    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+    for (unsigned scenario = 0; scenario < 9; ++scenario) {
         if (!Run(scenario)) {
             std::cerr << "Pipe scenario failed: " << scenario << "\n";
             return 1;
         }
     }
-    std::cout << "Four isolated pipe scenarios passed\n";
+    std::cout << "Nine isolated pipe scenarios passed\n";
     return 0;
 }

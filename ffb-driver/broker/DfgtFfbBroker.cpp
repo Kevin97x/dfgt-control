@@ -431,6 +431,10 @@ DWORD CheckClientSafety(BrokerState& state, bool forceActive,
                         ULONGLONG leaseDeadline) noexcept {
     {
         std::scoped_lock lock(state.mutex);
+        // Check the lease after obtaining the device lock, before maintenance
+        // can issue a range-lock force report.
+        if (forceActive && GetTickCount64() >= leaseDeadline)
+            return ERROR_TIMEOUT;
         const auto result = state.device.PollRangeLock();
         if (FAILED(result)) {
             state.lastResult = result;
@@ -685,12 +689,23 @@ int RunClient(
                 << std::flush;
             return 0;
         }
+        const bool previouslyActive = forceActive;
         const auto result = ProcessMessage(
             message,
             state,
             opened,
             forceActive,
             suppressForceWrites);
+        // A slow HID operation must not silently renew an already expired
+        // active lease. This cannot interrupt the HID call itself.
+        if (previouslyActive && GetTickCount64() >= leaseDeadline) {
+            std::scoped_lock lock(state.mutex);
+            state.lastResult = state.device.StopAll();
+            state.ffbClientConnected = false;
+            ++state.failSafeCount;
+            if (!state.controlClientConnected) state.device.SetRange(900);
+            return 0;
+        }
         if (diagnostics &&
             message.command != dfgt::ipc::Command::Heartbeat) {
             std::wcout

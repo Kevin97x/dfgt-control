@@ -182,3 +182,15 @@ still delay a stop. The isolated tests cover valid exchange, short input,
 pending-read cancellation and disconnect, not a physical motor or all
 broker state transitions. Additional tests and physical authorization
 are required before migration. No claim of production speedup yet.
+
+### Additional lease and transfer regression checks
+
+Check active lease expiration after acquiring the device mutex and before
+range-lock maintenance can send force. If an active lease expires while
+processing a command, stop and disconnect instead of renewing it after
+the command returns. This does not preempt a synchronous HID call.
+Additional isolated pipe checks cover pre-submission refusal, refusal
+after completion, oversized messages, a completion/cancellation race
+and rejection after writing a response. These tests are not a full
+broker or HID fault-injection suite; a truly stalled response and
+physical stop timing still need independent validation.
