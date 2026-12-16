@@ -66,6 +66,14 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     bool hardwarePulse = false;
+    ULONGLONG pulseStartCallMs = 0;
+    ULONGLONG pulseCleanupMs = 0;
+    auto checkCleanup = [&result](const wchar_t* stage, HRESULT status) {
+        if (FAILED(status)) {
+            std::wcerr << stage << L" failed: 0x" << std::hex << status << L"\n";
+            if (SUCCEEDED(result)) result = status;
+        }
+    };
     DWORD validatedEffects = 0;
     bool rejectedInvalidPeriodic = false;
     bool rejectedInvalidCustom = false;
@@ -78,6 +86,9 @@ int wmain(int argc, wchar_t** argv) {
         init.dwSize = sizeof(init);
         init.pwszDeviceInterface = argv[2];
         result = driver->DeviceID(0x0800, 1, TRUE, 0, &init);
+        if (FAILED(result)) {
+            std::wcerr << L"DeviceID(begin) failed: 0x" << std::hex << result << L"\n";
+        }
         if (SUCCEEDED(result) && validateEffects) {
             DWORD axis = DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(0);
             LONG direction = 1;
@@ -189,7 +200,9 @@ int wmain(int argc, wchar_t** argv) {
             result = driver->DownloadEffect(1, 0, &handle, &effect, 0);
             // OEM driver ABI order is mode, then iterations. This is the
             // ordering used by the DirectInput runtime.
+            const auto startTick = GetTickCount64();
             if (SUCCEEDED(result)) result = driver->StartEffect(1, handle, 0, 1);
+            pulseStartCallMs = GetTickCount64() - startTick;
             if (SUCCEEDED(result)) {
                 if (holdUntilKilled) {
                     std::wcout << L"{\"holdingForce\":true}\n" << std::flush;
@@ -198,10 +211,14 @@ int wmain(int argc, wchar_t** argv) {
                 Sleep(250);
                 hardwarePulse = true;
             }
-            driver->StopEffect(1, handle);
-            driver->SendForceFeedbackCommand(1, DISFFC_STOPALL);
-            if (handle != 0) driver->DestroyEffect(1, handle);
-            driver->DeviceID(0x0800, 1, FALSE, 0, &init);
+            const auto cleanupTick = GetTickCount64();
+            if (handle != 0)
+                checkCleanup(L"StopEffect", driver->StopEffect(1, handle));
+            checkCleanup(L"StopAll", driver->SendForceFeedbackCommand(1, DISFFC_STOPALL));
+            if (handle != 0)
+                checkCleanup(L"DestroyEffect", driver->DestroyEffect(1, handle));
+            checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
+            pulseCleanupMs = GetTickCount64() - cleanupTick;
         } else if (SUCCEEDED(result)) {
             driver->SendForceFeedbackCommand(1, DISFFC_STOPALL);
             driver->DeviceID(0x0800, 1, FALSE, 0, &init);
@@ -222,6 +239,8 @@ int wmain(int argc, wchar_t** argv) {
         << L",\"firmwareRevision\":"
         << versions.dwFirmwareRevision
         << L",\"hardwarePulse\":" << (hardwarePulse ? L"true" : L"false")
+        << L",\"pulseStartCallMs\":" << pulseStartCallMs
+        << L",\"pulseCleanupMs\":" << pulseCleanupMs
         << L",\"validatedEffects\":" << validatedEffects
         << L",\"rejectedInvalidPeriodic\":"
         << (rejectedInvalidPeriodic ? L"true" : L"false")

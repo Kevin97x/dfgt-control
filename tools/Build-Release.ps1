@@ -54,7 +54,15 @@ Invoke-Checked cmake @(
     '--target',
     'DfgtDirectInputFfb',
     'DfgtFfbComSmoke',
-    'DfgtProtocolTests')
+    'DfgtProtocolTests',
+    'DfgtRawInputBaseline',
+    'DfgtIpcLatencyBenchmark',
+    'DfgtOverlappedPipeTests',
+    'DfgtTimingSamplesTests',
+    'DfgtConstantReportCacheTests',
+    'DfgtDeviceBindingCandidates',
+    'DfgtHidCapabilities',
+    'DfgtNativeModeProbe')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -63,6 +71,25 @@ Invoke-Checked dotnet @(
     '-o', (Join-Path $driver 'ui\publish'))
 
 if (-not $SkipTests) {
+    & (Join-Path $driver 'tests\VerifyHvciStack.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyMigrationInventory.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyRemovalEvidence.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyBackupVerification.Tests.ps1')
+    & (Join-Path $driver 'tests\UninstallOwnership.Tests.ps1')
+    & (Join-Path $driver 'tests\InstallPreflight.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyBusDiagnostics.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyPackageExport.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyRecoveryPlan.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyRegistryScope.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyRegistryRehearsal.Tests.ps1')
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtDeviceBindingCandidates.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtNativeModeProbe.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtNativeModeProbe.exe') @('--expect-no-wheel')
+    }
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',
@@ -100,10 +127,29 @@ Copy-Item (Join-Path $uiPublish 'DfgtControl.exe') `
 Copy-Item (Join-Path $release86 'DfgtDirectInputFfb.dll') `
     (Join-Path $stage 'bin\x86')
 $publicScripts = @(
+    'Get-LegacyMigrationInventory.ps1',
+    'Get-LegacyBusDiagnostics.ps1',
+    'LegacyBusDiagnostics.ps1',
     'Backup-LogitechLegacyStack.ps1',
+    'Backup-LegacyDriverPackages.ps1',
+    'Test-LegacyPackageExport.ps1',
+    'Get-LegacyRecoveryPlan.ps1',
+    'Restore-LegacyPackageStaging.ps1',
+    'Test-LegacyRegistryScope.ps1',
+    'LegacyRegistryScope.ps1',
+    'LegacyRegistryRehearsal.ps1',
+    'LegacyOemRecovery.ps1',
+    'Get-LegacyOemRecoveryPlan.ps1',
+    'Test-LegacyRegistryRecovery.ps1',
+    'LegacyRecoveryPlan.ps1',
+    'LegacyPackageExport.ps1',
+    'Test-LegacyBackup.ps1',
     'Install-DfgtFfb.ps1',
+    'InstallPreflight.ps1',
     'Remove-LogitechLegacyStack.ps1',
+    'LegacyRemovalEvidence.ps1',
     'Uninstall-DfgtFfb.ps1',
+    'UninstallOwnership.ps1',
     'Verify-HvciStack.ps1'
 )
 foreach ($script in $publicScripts) {
@@ -117,7 +163,8 @@ Copy-Item -LiteralPath @(
 ) -Destination $stage
 Copy-Item -LiteralPath @(
     (Join-Path $root 'docs\MIGRATION.md'),
-    (Join-Path $root 'docs\ARCHITECTURE.md')
+    (Join-Path $root 'docs\ARCHITECTURE.md'),
+    (Join-Path $root 'docs\PERFORMANCE.md')
 ) -Destination (Join-Path $stage 'docs')
 
 $manifestFiles = Get-ChildItem -LiteralPath $stage -File -Recurse |

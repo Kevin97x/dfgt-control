@@ -60,6 +60,11 @@ public partial class MainWindow : Window
         }
         if (document.Profiles.Count == 0)
             document.Profiles.Add(Profile.Desktop());
+        // Recognize the original built-in display name without modifying IDs,
+        // settings or custom profile names. Persist only on explicit Save.
+        foreach (var profile in document.Profiles)
+            if (profile.Id == "desktop" && profile.Name == "Escritorio")
+                profile.Name = "Desktop";
         ProfilesList.ItemsSource = document.Profiles;
         ProfilesList.SelectedIndex = 0;
     }
@@ -88,7 +93,7 @@ public partial class MainWindow : Window
                 running = Process.GetProcessesByName("DfgtAgent").Length != 0;
             }
         }
-        AgentStatus.Text = running ? "Agente activo" : "Agente detenido";
+        AgentStatus.Text = running ? "Agent running" : "Agent stopped";
         AgentDot.Fill = new SolidColorBrush(
             (Color)ColorConverter.ConvertFromString(running ? "#35D6A0" : "#E96868"));
     }
@@ -115,7 +120,7 @@ public partial class MainWindow : Window
     private void CopyEditorTo(Profile profile)
     {
         profile.Name = string.IsNullOrWhiteSpace(ProfileName.Text)
-            ? "Sin nombre" : ProfileName.Text.Trim();
+            ? "Unnamed" : ProfileName.Text.Trim();
         profile.ExecutablePath = ExecutablePath.Text;
         profile.RangeDegrees = (int)Range.Value;
         profile.OverallGain = (int)Overall.Value * 100;
@@ -135,7 +140,7 @@ public partial class MainWindow : Window
         File.WriteAllText(temporary, JsonSerializer.Serialize(document, jsonOptions));
         File.Move(temporary, profilePath, true);
         ProfilesList.Items.Refresh();
-        SaveStatus.Text = "Guardado · el agente lo aplicará automáticamente";
+        SaveStatus.Text = "Saved · the agent will apply the profile automatically";
     }
 
     private void AddProfile_OnClick(object sender, RoutedEventArgs e)
@@ -153,16 +158,16 @@ public partial class MainWindow : Window
         document.Profiles.Remove(profile);
         ProfilesList.Items.Refresh();
         ProfilesList.SelectedIndex = 0;
-        SaveStatus.Text = "Pulsa «Guardar y aplicar» para confirmar";
+        SaveStatus.Text = "Select Save and apply to confirm";
     }
 
     private void BrowseExecutable_OnClick(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog
         {
-            Filter = "Aplicaciones (*.exe)|*.exe",
+            Filter = "Applications (*.exe)|*.exe",
             CheckFileExists = true,
-            Title = "Seleccionar juego"
+            Title = "Select game executable"
         };
         if (dialog.ShowDialog(this) == true)
             ExecutablePath.Text = dialog.FileName;
@@ -217,11 +222,11 @@ public sealed class Profile
     public int FrictionGain { get; set; } = 10000;
     public int PeriodicGain { get; set; } = 10000;
 
-    public static Profile Desktop() => new() { Id = "desktop", Name = "Escritorio" };
+    public static Profile Desktop() => new() { Id = "desktop", Name = "Desktop" };
     public static Profile NewGame() => new()
     {
         Id = $"game-{Guid.NewGuid():N}"[..21],
-        Name = "Nuevo juego",
+        Name = "New game",
         RangeDegrees = 540
     };
 }

@@ -1,0 +1,239 @@
+# Latency and performance engineering
+
+Lower latency than Logitech Gaming Software 5.10 is a hypothesis, not a
+claim until measured. Preserve security, compatibility, effect fidelity and
+fail-safe behavior while minimizing latency, jitter and resource usage.
+
+## Baseline and metrics
+
+- Record legacy and replacement measurements with the same physical wheel,
+  USB port, Windows build, workload and power settings. Record differences in
+  security configuration rather than disabling security for a benchmark.
+- Separate input-to-application latency from force-feedback submission,
+  broker queue/dispatch, USB output completion and physical motor response.
+  A completed HID write does not prove that the motor has responded.
+- Use QueryPerformanceCounter for software timing, with bounded opt-in
+  sampling, no per-command disk writes, and measured instrumentation overhead.
+- Report median, p95, p99, maximum, sample count, deadline misses, CPU and memory.
+- Use repeatable hardware-free x86/x64 IPC tests and controlled physical tests.
+  Never send motor commands automatically in hosted CI.
+
+## Optimization backlog
+
+- Replace broker PeekNamedPipe/Sleep(5) polling with bounded event-driven
+  overlapped I/O. Preserve range-lock checks, lease expiration, cancellation,
+  disconnect handling and stop-all behavior.
+- Measure synchronous IPC and lock contention before changing request/response
+  semantics. Preserve sequencing and acknowledgments; do not silently drop commands.
+- Audit the 2 ms effect timer. Prefer deadline-driven scheduling where useful.
+  Avoid global timer resolution changes and real-time priority by default.
+- Compare HID output paths with measured completion and correctness. Hardware
+  report interval and motor response are independent constraints.
+- Preserve the 100 ms heartbeat and 350 ms lease semantics unless independent
+  fail-safe tests justify changes. Test overload, disconnect, malformed messages,
+  process failure and shutdown.
+
+## Provisional engineering targets
+
+Remove the deliberate 5 ms idle polling delay. Aim for p95 software-only
+broker dispatch overhead below 1 ms on the reference PC, excluding USB and
+physical motor response; this is a target, not a measured result.
+Measure and publish comparable original and replacement distributions before
+claiming a speedup. Maintain 900-degree support, effect fidelity, x86/x64
+compatibility, Secure Boot and Memory Integrity. Do not disturb G HUB or
+other devices. No hardware migration or main release is authorized by this plan.
+
+## Order of work
+
+1. Capture the original driver baseline before migration.
+2. Implement opt-in software timing and a hardware-free IPC benchmark.
+3. Replace polling and compare software distributions.
+4. Validate effect scheduling, overload and fail-safe behavior.
+5. Perform controlled physical comparison and report remaining limitations.
+
+## First physical input baseline (read-only)
+
+Build the standalone target from a trusted checkout:
+
+```powershell
+cmake -S ffb-driver -B ffb-driver/build-benchmark -A x64
+cmake --build ffb-driver/build-benchmark --config Release --target DfgtRawInputBaseline
+.\ffb-driver\build-benchmark\Release\DfgtRawInputBaseline.exe
+```
+
+With the original driver still installed, close games and other wheel test
+programs, keep the same USB port and normal power/security settings, and
+gently move the wheel left and right for the 20-second capture. Repeat three
+times using comparable movement. The tool registers a shared Raw Input
+subscription in its own process, filters a single native 046D:C29A generic
+desktop joystick/gamepad/multi-axis collection, and never opens a HID output
+handle or acquires DirectInput. No motor commands or persistent changes.
+If the collection is absent or ambiguous, or capture is invalid, stop and
+report the error; do not change drivers or security settings to get a result.
+
+The JSON reports application-visible Raw Input message intervals and report
+counts (including batching) and this diagnostic process's CPU time. It does
+not measure USB bus polling, DirectInput game latency, driver-wide CPU cost,
+or physical input/motor latency. Message intervals include Windows delivery
+and scheduling jitter; multiple reports may share one message. No device
+instance IDs or raw button/axis values are recorded. The self-test covers
+percentile calculations only; CI never runs physical capture.
+
+## Provisional legacy reference capture
+
+Physical validation of the read-only x64 Raw Input tool succeeded on
+Windows 11 build 26300 with Logitech legacy driver 5.9.129.0 and native
+046D:C29A, generic desktop joystick usage 4. Three approximately 20-second
+captures used the same rear motherboard USB port. The earlier front-port
+capture was excluded because movement began about five seconds late.
+It is not a valid front-versus-rear USB comparison.
+
+| Metric | Run 1 | Run 2 | Run 3 | Mean of runs |
+|---|---:|---:|---:|---:|
+| Reports/s | 269.666 | 294.644 | 324.403 | 296.238 |
+| Message interval mean (ms) | 3.679 | 3.390 | 2.976 | 3.348 |
+| p50 (ms) | 2.000 | 2.000 | 2.000 | 2.000 |
+| p95 (ms) | 2.029 | 2.040 | 2.022 | 2.030 |
+| p99 (ms) | 6.009 | 6.036 | 4.019 | 5.355 |
+| Maximum (ms) | 1364.072 | 770.051 | 592.052 | 908.725 |
+| Benchmark CPU (% one core) | 0.625 | 0.390 | 0.781 | 0.599 |
+
+Report counts: 5394, 5895, 6487; no batched messages observed. Percentile
+averages are descriptive averages across runs, not pooled percentiles.
+Report rate depends on motion, and long gaps may reflect movement or
+delivery behavior. These values establish an application-visible reference
+only; they do not measure USB bus rate, driver-wide CPU cost, physical
+input latency or force-feedback response. A controlled repeat with comparable
+motion and documented security configuration is needed after migration.
+
+## Isolated IPC experiment
+
+`DfgtIpcLatencyBenchmark` compares a 5 ms polling receiver with an
+overlapped event-driven receiver on a separate local test pipe, using the
+same message size as the FFB request. It records QPC time from immediately
+before client write to receiver completion, with warmup and 200 samples per
+mode. No device handle, real broker, game, force command or driver change
+is involved. Results include OS scheduling and cannot be equated to actual
+production dispatch or end-to-end motor latency. The CI smoke test checks
+transport correctness, not a timing threshold. Compile and run on the same
+reference PC before changing production IPC.
+
+## Wheel experience backlog
+
+- Audit effect fidelity (constant, spring, damper, friction, periodic effects,
+  envelopes and gain), with bounded output and safe stop behavior.
+- Validate steering center and linearity, 900-degree range, pedal mapping,
+  deadzone and calibration repeatability before offering optional tuning.
+- Prefer game-specific profiles, predictable gain settings and clear
+  connection/error status. Avoid excessive filtering that adds input delay.
+- Evaluate clipping, oscillation, abrupt torque transitions and sustained
+  force under controlled physical testing. Do not overdrive the stock motor
+  or raise electrical limits; mechanical refurbishment is not proof of
+  increased safe torque or thermal capacity.
+- Test sleep/resume, USB disconnect/reconnect, game crash, profile changes
+  and concurrent G HUB use. Preserve fail-safe, security and compatibility
+  requirements before increasing performance.
+
+## OEM compatibility first
+
+Preserve the native DFGT identity (046D:C29A), original axis/button mapping,
+DirectInput behavior and supported range. Do not impersonate a newer wheel
+or alter its capabilities merely to match a game preset. OEM behavior is
+the reference, not a claim that the replacement already achieves parity.
+
+Plan an OEM Classic default profile and an optional DFGT Enhanced profile.
+Additional compensation, response curves, filtering and other behavior
+changes must be independently configurable and reversible, default off
+until validated. Transport, reliability and security improvements may be
+shared by both profiles after regression testing. Compare existing game
+recognition, bindings, effect behavior and Logitech SDK dependencies
+before claiming compatibility. No increase to electrical or torque limits.
+
+Prioritize repeatable effect mixing and slot ownership tests, clipping
+telemetry, redundant HID report elimination without dropping stop or
+heartbeat semantics, calibration and opt-in minimum-force compensation.
+Validate physical behavior on the refurbished wheel rather than assuming
+its friction or safe force limits. Preserve a safe rollback path.
+
+## Reference PC IPC results and first production transport change
+
+Three x64 synthetic runs of 200 samples per mode on the reference PC
+produced polling medians of 15.866, 15.872 and 15.860 ms; event-driven
+medians were 0.004 ms in all three. Polling p95: 16.060, 16.272, 16.275 ms;
+event-driven p95: 0.006, 0.006, 0.007 ms. These are isolated one-way
+local pipe measurements, not FFB dispatch, game or motor latency.
+The polling experiment deliberately exercises the idle-poll path;
+do not generalize its speedup to every production request.
+
+The first production transport change uses overlapped read/write on the
+FFB pipe only. Keep the protocol and synchronous client acknowledgements
+unchanged. Wait for I/O completion rather than Sleep(5); maintenance checks
+remain before/after successful I/O and at requested 5 ms wait intervals.
+Windows scheduling can exceed that interval. Preserve the active 350 ms
+lease and stop-all on error; intentionally disconnect on lease expiration
+or a cancellation/completion race instead of risking a stale command.
+Idle reads remain pending. Bound response waits with the existing lease
+and a 350 ms response deadline. Drain cancelled I/O before releasing
+buffers. No changes to the control pipe, HID protocol or effect arithmetic.
+
+This draft is not proof of end-to-end fail-safe timing: synchronous HID
+writes, lock contention, cancellation completion and process failure can
+still delay a stop. The isolated tests cover valid exchange, short input,
+pending-read cancellation and disconnect, not a physical motor or all
+broker state transitions. Additional tests and physical authorization
+are required before migration. No claim of production speedup yet.
+
+### Additional lease and transfer regression checks
+
+Check active lease expiration after acquiring the device mutex and before
+range-lock maintenance can send force. If an active lease expires while
+processing a command, stop and disconnect instead of renewing it after
+the command returns. This does not preempt a synchronous HID call.
+Additional isolated pipe checks cover pre-submission refusal, refusal
+after completion, oversized messages, a completion/cancellation race
+and rejection after writing a response. These tests are not a full
+broker or HID fault-injection suite; a truly stalled response and
+physical stop timing still need independent validation.
+
+## Opt-in production broker timing
+
+The separate `--timing` broker mode enables bounded QPC statistics without
+per-command diagnostic logging. It does NOT suppress motor writes and is
+not an instruction to run the broker against the original driver.
+Only successful constant, spring, damper and friction requests with
+successful response transfers are sampled. Processing starts after
+pipe read and maintenance have completed, and ends after ProcessMessage;
+throughAck additionally includes lease handling, response write and
+maintenance. It excludes time before server read completion and cannot
+measure motor response. Processing includes locks and synchronous HID
+calls, not software-only dispatch. Results are in QPC ticks; convert to
+milliseconds by multiplying by 1000 and dividing by frequencyHz.
+The first 4096 valid paired samples per connection are retained;
+overflow and invalid clock readings count as dropped. Failed commands
+and failed response transfers are excluded, so these distributions
+do not characterize faults. Sorting and output occur at session exit.
+No sampling by default. Hosted CI validates statistics only; overhead
+and physical measurements remain to be established. Do not start a
+second broker alongside the installed instance.
+
+## Experimental constant-force report deduplication
+
+The broker already deduplicates some logical effect updates in the client,
+but different requested forces can quantize to the same eight-byte HID
+report. The opt-in broker flag `--experimental-constant-dedup` permits
+skipping an identical nonzero base constant-force report only within 20 ms
+of the last successful actual write. A skipped report does not extend
+this window. Other output attempts, including failed writes, stops, range
+changes, conditions and range-lock transitions, invalidate the cache.
+Device close/open also invalidates it. No change to force arithmetic,
+protocol, heartbeat or lease. The refresh window is checked on incoming
+commands; it is not an autonomous periodic motor refresh.
+
+Disabled by default in OEM and normal operation. This is a conservative
+experiment, not established OEM-equivalent behavior: a successful host
+write is not confirmation of the motor state, and repeated reports may
+have hardware-specific semantics. Validate against actual DFGT behavior,
+fault handling and HID report counts before considering default use.
+Do not start this mode on the legacy setup or without physical test
+authorization. The isolated cache tests do not exercise hardware or
+prove end-to-end equivalence. Stop commands are never cached.

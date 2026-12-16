@@ -28,6 +28,11 @@ jobs:
         shell: pwsh
         run: .\tools\Build-Release.ps1 -Version 0.1.0-ci
 
+      - name: Test installation lifecycle on disposable hosted Windows
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: .\tools\Test-InstallLifecycle.ps1 -PackageRoot .\artifacts\DfgtControl-v0.1.0-ci-win -DisposableHostedRunner
+
       - name: Upload redistributable package
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

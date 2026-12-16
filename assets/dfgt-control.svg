@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">DFGT Control steering wheel icon</title>
+  <rect x="4" y="4" width="248" height="248" rx="54" fill="#121b23"/>
+  <g fill="none" stroke="#35d6a0" stroke-width="23" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="128" cy="128" r="87"/>
+    <path d="M56 92 L128 128 L200 92 M128 128 V211"/>
+  </g>
+  <circle cx="128" cy="128" r="24" fill="#eef3f8"/>
+  <circle cx="128" cy="128" r="9" fill="#121b23"/>
+</svg>

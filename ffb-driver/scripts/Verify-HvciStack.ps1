@@ -33,9 +33,9 @@ $fileChecks = @(
 $deviceGuard = Get-CimInstance `
     -Namespace root\Microsoft\Windows\DeviceGuard `
     -ClassName Win32_DeviceGuard
-$hvciRegistry = (Get-ItemProperty `
-    'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' `
-    -ErrorAction SilentlyContinue).Enabled
+$hvciRegistry = Get-ItemPropertyValue `
+    -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity' `
+    -Name Enabled -ErrorAction SilentlyContinue
 $secureBoot = try {
     [pscustomobject]@{
         querySucceeded = $true
@@ -53,7 +53,7 @@ catch {
 $serviceChecks = @(
     foreach ($serviceName in $legacyServices) {
         $service = Get-CimInstance Win32_SystemDriver `
-            -Filter "Name = '$serviceName'" -ErrorAction SilentlyContinue
+            -Filter "Name = '$serviceName'" -ErrorAction Stop
         [ordered]@{
             name = $serviceName
             present = [bool]$service
@@ -68,8 +68,8 @@ $ffRoots = @(
 )
 $providerChecks = @(
     foreach ($ffRoot in $ffRoots) {
-        $actualClsid = (Get-ItemProperty -LiteralPath $ffRoot `
-            -ErrorAction SilentlyContinue).CLSID
+        $actualClsid = Get-ItemPropertyValue -LiteralPath $ffRoot `
+            -Name CLSID -ErrorAction SilentlyContinue
         [ordered]@{
             path = $ffRoot
             clsid = $actualClsid
@@ -77,26 +77,42 @@ $providerChecks = @(
         }
     }
 )
+# Verify only present physical DFGT nodes; stale PnP records must not count.
+$presentDevices = @(
+    Get-PnpDevice -PresentOnly -ErrorAction Stop |
+        Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\'
+)
+$signedDrivers = @(
+    Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop |
+        Where-Object DeviceID -match '^(USB|HID)\\VID_046D&PID_C29A\\'
+)
 $deviceChecks = @(
-    Get-CimInstance Win32_PnPSignedDriver |
-        Where-Object { $_.DeviceID -like '*VID_046D&PID_C29A*' } |
-        ForEach-Object {
-            [ordered]@{
-                name = $_.DeviceName
-                infName = $_.InfName
-                provider = $_.DriverProviderName
-                microsoftInbox = $_.InfName -notmatch '^oem[0-9]+\.inf$' -and
-                    $_.DriverProviderName -match 'Microsoft'
-            }
+    foreach ($device in $presentDevices) {
+        $driverMatches = @($signedDrivers | Where-Object DeviceID -eq $device.InstanceId)
+        $driver = if ($driverMatches.Count -eq 1) { $driverMatches[0] } else { $null }
+        [ordered]@{
+            name = $device.FriendlyName
+            interface = ($device.InstanceId -split '\\', 2)[0]
+            status = $device.Status
+            matchingDriverCount = $driverMatches.Count
+            infName = if ($driver) { $driver.InfName } else { $null }
+            provider = if ($driver) { $driver.DriverProviderName } else { $null }
+            microsoftInbox = $device.Status -eq 'OK' -and
+                $null -ne $driver -and $driver.InfName -eq 'input.inf' -and
+                $driver.DriverProviderName -eq 'Microsoft' -and $driver.IsSigned -eq $true
         }
+    }
 )
 
 $hvciRunning = $deviceGuard.SecurityServicesRunning -contains 2
 $passed = $hvciRegistry -eq 1 -and
     $hvciRunning -and
-    $manifest -and
+    $deviceGuard.VirtualizationBasedSecurityStatus -eq 2 -and
+    $secureBoot.querySucceeded -and $secureBoot.enabled -eq $true -and
+    $manifest -and $fileChecks.Count -gt 0 -and
     -not ($fileChecks | Where-Object { -not $_.hashMatch }) -and
-    $deviceChecks.Count -gt 0 -and
+    (@($deviceChecks | Where-Object interface -eq 'USB').Count -gt 0) -and
+    (@($deviceChecks | Where-Object interface -eq 'HID').Count -gt 0) -and
     -not ($deviceChecks | Where-Object { -not $_.microsoftInbox }) -and
     -not ($serviceChecks | Where-Object running) -and
     -not ($providerChecks | Where-Object { -not $_.matches })

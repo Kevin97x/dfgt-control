@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/dfgt-control.svg" width="112" height="112" alt="DFGT Control steering wheel icon">
+</p>
+
 # DFGT Control
 
 Modern, HVCI-compatible force feedback and native profile control for the
@@ -22,6 +26,14 @@ used.
 - compatible with Windows Memory Integrity/HVCI;
 - backup-first migration and manifest-guarded uninstall.
 
+## Language
+
+English is the default language for the application, tray agent, diagnostic
+messages and project documentation. Keep stable profile IDs, protocol fields
+and user-defined profile names unchanged. The original built-in desktop name
+is recognized for compatibility with existing profile files. Windows-owned
+system dialogs may follow the operating system language.
+
 ## Supported hardware
 
 The first release supports the Logitech Driving Force GT:
@@ -42,22 +54,23 @@ protocols.
    Get-FileHash .\DfgtControl-v0.1.0-win.zip -Algorithm SHA256
    ```
 
-3. Extract the ZIP.
-4. Open an elevated PowerShell in the extracted directory.
-5. Back up the existing Logitech stack:
+3. Install the .NET 10 Desktop Runtime (x64) for the WPF profile editor, if not already installed.
+4. Extract the ZIP.
+5. Open an elevated PowerShell in the extracted directory.
+6. Back up the existing Logitech stack:
 
    ```powershell
    $backup = .\scripts\Backup-LogitechLegacyStack.ps1 |
      ConvertFrom-Json
    ```
 
-6. Install DFGT Control:
+7. Install DFGT Control:
 
    ```powershell
    .\scripts\Install-DfgtFfb.ps1 -Confirm:$false
    ```
 
-7. Follow [the migration guide](docs/MIGRATION.md) before removing Logitech
+8. Follow [the migration guide](docs/MIGRATION.md) before removing Logitech
    packages or enabling Memory Integrity.
 
 The initial releases are unsigned community builds. Windows may show an
@@ -71,10 +84,10 @@ Requirements:
 - Visual Studio 2022 Build Tools with C++ desktop workload;
 - Windows SDK;
 - CMake 3.24 or newer;
-- .NET 9 SDK.
+- .NET 10 SDK.
 
 ```powershell
-git clone https://github.com/tears-mysthrala/dfgt-control.git
+git clone https://github.com/Kevin97x/dfgt-control.git
 cd dfgt-control
 .\tools\Build-Release.ps1 -Version 0.1.0-dev
 ```
@@ -93,7 +106,7 @@ wheel and explicit execution.
 
 ## Project status
 
-The stack has been validated on a physical DFGT with:
+The upstream project reports validation on a physical DFGT with:
 
 - Microsoft `HidUsb`/`input.inf` binding;
 - HVCI and VBS running;
@@ -103,8 +116,9 @@ The stack has been validated on a physical DFGT with:
 - independent periodic-effect gain;
 - native UI, agent recovery and installed runtime.
 
-This is strong evidence for the tested machine, not a guarantee for every
-Windows build or game. Compatibility reports are welcome.
+These are upstream results, not validation of this fork. Fork builds require
+independent Windows and hardware validation before release. Compatibility
+reports are welcome.
 
 ## Contributing and security
 

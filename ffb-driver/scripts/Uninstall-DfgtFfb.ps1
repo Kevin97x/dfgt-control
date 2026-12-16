@@ -27,48 +27,61 @@ if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
 }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
-$manifestRoot = [IO.Path]::GetFullPath([string]$manifest.installRoot).TrimEnd('\')
-if ($resolvedInstallRoot -ne $manifestRoot -or
-    [IO.Path]::GetFileName($resolvedInstallRoot) -ne 'DfgtControl') {
-    throw "Refusing cleanup of an unexpected install root: $resolvedInstallRoot"
+# Legacy arbitrary registry imports are disabled until scoped recovery is validated.
+if ($RestoreRegistryBackup) {
+    throw 'Automatic registry import is not supported. Use an independently verified recovery procedure.'
+}
+if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
+        Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
+    throw 'Disconnect the DFGT USB and power before uninstalling.'
+}
+. (Join-Path $PSScriptRoot 'UninstallOwnership.ps1')
+$ownedFiles = @(Get-VerifiedDfgtOwnedFiles -InstallRoot $resolvedInstallRoot -Manifest $manifest -Account $identity.Name)
+
+# Refuse to delete a COM registration whose server is no longer ours.
+$classes = @(
+    @{ Path = $class64; Dll = (Join-Path $resolvedInstallRoot 'bin\x64\DfgtDirectInputFfb.dll') }
+    @{ Path = $class32; Dll = (Join-Path $resolvedInstallRoot 'bin\x86\DfgtDirectInputFfb.dll') }
+)
+foreach ($class in $classes) {
+    if (Test-Path -LiteralPath $class.Path) {
+        $inProc = Join-Path $class.Path 'InProcServer32'
+        if (-not (Test-Path -LiteralPath $inProc) -or
+            (Get-Item -LiteralPath $inProc).GetValue('') -ne $class.Dll) {
+            throw "COM registration ownership mismatch: $($class.Path)"
+        }
+    }
 }
 
-$ownedFiles = @(
-    foreach ($file in $manifest.files) {
-        $resolvedFile = [IO.Path]::GetFullPath([string]$file.path)
-        if (-not $resolvedFile.StartsWith(
-                "$resolvedInstallRoot\",
-                [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Manifest file escapes the install root: $resolvedFile"
+# Check the actual command, not only the registry value name.
+$runTargets = @{
+    DfgtFfbBroker = (Join-Path $resolvedInstallRoot 'bin\x64\DfgtFfbBroker.exe')
+    DfgtControlAgent = (Join-Path $resolvedInstallRoot 'bin\x64\DfgtAgent.exe')
+}
+$ownedRunNames = @(
+    if (Test-Path -LiteralPath $runKey) {
+        $key = Get-Item -LiteralPath $runKey
+        foreach ($name in $runNames) {
+            if ($name -in $key.GetValueNames()) {
+                $actual = [string]$key.GetValue($name)
+                $quoted = '"' + $runTargets[$name] + '"'
+                if ($actual -ne $quoted -and $actual -ne $runTargets[$name]) {
+                    throw "Autostart ownership mismatch: $name"
+                }
+                $name
+            }
         }
-        $resolvedFile
     }
 )
-$unexpectedFiles = @(
-    Get-ChildItem -LiteralPath $resolvedInstallRoot -File -Recurse |
-        Where-Object {
-            $_.FullName -ne $manifestPath -and
-            $_.FullName -notin $ownedFiles
-        }
-)
-if ($unexpectedFiles) {
-    throw "Refusing recursive cleanup because unowned files exist: $($unexpectedFiles.FullName -join ', ')"
-}
-
-if ($RestoreRegistryBackup) {
-    $resolvedBackups = @(
-        foreach ($registryBackup in $RestoreRegistryBackup) {
-            $resolvedBackup = [IO.Path]::GetFullPath($registryBackup)
-            if (-not (Test-Path -LiteralPath $resolvedBackup -PathType Leaf) -or
-                [IO.Path]::GetExtension($resolvedBackup) -ne '.reg') {
-                throw "Registry backup is missing or is not a .reg file: $resolvedBackup"
-            }
-            $resolvedBackup
-        }
-    )
-}
-else {
-    $resolvedBackups = @()
+$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'DFGT Control.lnk'
+$ownedShortcut = $false
+if (Test-Path -LiteralPath $shortcutPath -PathType Leaf) {
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    if ($shortcut.TargetPath -ne (Join-Path $resolvedInstallRoot 'bin\x64\DfgtControl.exe')) {
+        throw 'Start menu shortcut ownership mismatch.'
+    }
+    $ownedShortcut = $true
 }
 
 function Remove-OwnedForceFeedbackRoot {
@@ -77,8 +90,8 @@ function Remove-OwnedForceFeedbackRoot {
     if (-not (Test-Path -LiteralPath $Path)) {
         return
     }
-    $currentClsid = (Get-ItemProperty -LiteralPath $Path -Name CLSID `
-        -ErrorAction SilentlyContinue).CLSID
+    $currentClsid = Get-ItemPropertyValue -LiteralPath $Path -Name CLSID `
+        -ErrorAction SilentlyContinue
     if ($currentClsid -eq $clsid) {
         Remove-Item -LiteralPath $Path -Recurse -Force
     }
@@ -87,7 +100,12 @@ function Remove-OwnedForceFeedbackRoot {
     }
 }
 
+$removed = $false
 if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB stack')) {
+    if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
+            Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
+        throw 'The DFGT was reconnected; stopping uninstall.'
+    }
     Get-CimInstance Win32_Process |
         Where-Object {
             $_.Name -in @('DfgtFfbBroker.exe', 'DfgtAgent.exe', 'DfgtControl.exe') -and
@@ -99,14 +117,14 @@ if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB sta
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
     if (Test-Path -LiteralPath $runKey) {
-        foreach ($runName in $runNames) {
+        foreach ($runName in $ownedRunNames) {
             Remove-ItemProperty -LiteralPath $runKey -Name $runName `
                 -ErrorAction SilentlyContinue
         }
     }
-    $shortcutPath = Join-Path `
-        ([Environment]::GetFolderPath('Programs')) 'DFGT Control.lnk'
-    Remove-Item -LiteralPath $shortcutPath -Force -ErrorAction SilentlyContinue
+    if ($ownedShortcut) {
+        Remove-Item -LiteralPath $shortcutPath -Force
+    }
 
     Remove-OwnedForceFeedbackRoot -Path $ffRoot
     Remove-OwnedForceFeedbackRoot -Path $userFfRoot
@@ -116,15 +134,8 @@ if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB sta
         }
     }
 
-    foreach ($resolvedBackup in $resolvedBackups) {
-        & reg.exe import $resolvedBackup | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "Registry backup import failed: $resolvedBackup"
-        }
-    }
-
     foreach ($ownedFile in $ownedFiles) {
-        Remove-Item -LiteralPath $ownedFile -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $ownedFile -Force
     }
     Remove-Item -LiteralPath $manifestPath -Force
     Get-ChildItem -LiteralPath $resolvedInstallRoot -Directory -Recurse |
@@ -137,10 +148,11 @@ if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB sta
     if (-not (Get-ChildItem -LiteralPath $resolvedInstallRoot -Force)) {
         Remove-Item -LiteralPath $resolvedInstallRoot -Force
     }
+    $removed = $true
 }
 
 [pscustomobject]@{
-    removed = -not [bool]$WhatIfPreference
+    removed = $removed
     installRoot = $resolvedInstallRoot
-    restoredRegistryBackups = $resolvedBackups.Count
+    restoredRegistryBackups = 0
 } | ConvertTo-Json

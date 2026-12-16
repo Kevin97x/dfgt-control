@@ -88,7 +88,9 @@ add_executable(DfgtAgent WIN32
     agent/DfgtAgent.cpp
     agent/ControlClient.cpp
     agent/DeviceDiscovery.cpp
-    agent/ProfileStore.cpp)
+    agent/ProfileStore.cpp
+    agent/DfgtAgent.rc)
+target_include_directories(DfgtAgent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
 target_compile_features(DfgtAgent PRIVATE cxx_std_20)
 target_compile_definitions(DfgtAgent PRIVATE
     UNICODE
@@ -104,4 +106,83 @@ target_link_libraries(DfgtAgent PRIVATE
     user32
     windowsapp)
 set_target_properties(DfgtAgent PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Standalone read-only diagnostic; never started automatically with hardware.
+add_executable(DfgtRawInputBaseline tests/RawInputBaseline.cpp)
+target_compile_features(DfgtRawInputBaseline PRIVATE cxx_std_20)
+target_compile_definitions(DfgtRawInputBaseline PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtRawInputBaseline PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtRawInputBaseline PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtRawInputBaseline PRIVATE user32)
+set_target_properties(DfgtRawInputBaseline PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_test(NAME raw-input-statistics COMMAND DfgtRawInputBaseline --self-test)
+
+# Isolated named-pipe performance experiment, no hardware or real broker.
+add_executable(DfgtIpcLatencyBenchmark tests/IpcLatencyBenchmark.cpp)
+target_compile_features(DfgtIpcLatencyBenchmark PRIVATE cxx_std_20)
+target_compile_definitions(DfgtIpcLatencyBenchmark PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtIpcLatencyBenchmark PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtIpcLatencyBenchmark PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+set_target_properties(DfgtIpcLatencyBenchmark PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_test(NAME ipc-latency-smoke COMMAND DfgtIpcLatencyBenchmark --self-test)
+set_tests_properties(ipc-latency-smoke PROPERTIES TIMEOUT 30)
+
+add_executable(DfgtOverlappedPipeTests tests/OverlappedPipeTests.cpp)
+target_compile_features(DfgtOverlappedPipeTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtOverlappedPipeTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtOverlappedPipeTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtOverlappedPipeTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME overlapped-pipe-safety COMMAND DfgtOverlappedPipeTests)
+set_tests_properties(overlapped-pipe-safety PROPERTIES TIMEOUT 20)
+
+add_executable(DfgtTimingSamplesTests tests/TimingSamplesTests.cpp)
+target_compile_features(DfgtTimingSamplesTests PRIVATE cxx_std_20)
+target_compile_options(DfgtTimingSamplesTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtTimingSamplesTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME bounded-timing-statistics COMMAND DfgtTimingSamplesTests)
+
+add_executable(DfgtConstantReportCacheTests tests/ConstantReportCacheTests.cpp)
+target_compile_features(DfgtConstantReportCacheTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtConstantReportCacheTests PRIVATE NOMINMAX)
+target_compile_options(DfgtConstantReportCacheTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtConstantReportCacheTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME constant-report-cache COMMAND DfgtConstantReportCacheTests)
+
+# Read-only enumeration of compatible driver candidates for native DFGT nodes.
+add_executable(DfgtDeviceBindingCandidates tests/DeviceBindingCandidates.cpp)
+target_compile_features(DfgtDeviceBindingCandidates PRIVATE cxx_std_20)
+target_compile_definitions(DfgtDeviceBindingCandidates PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtDeviceBindingCandidates PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtDeviceBindingCandidates PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtDeviceBindingCandidates PRIVATE setupapi)
+set_target_properties(DfgtDeviceBindingCandidates PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Read-only report capabilities for the observed wheel identities.
+add_executable(DfgtHidCapabilities tests/HidCapabilities.cpp)
+target_compile_features(DfgtHidCapabilities PRIVATE cxx_std_20)
+target_compile_definitions(DfgtHidCapabilities PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtHidCapabilities PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtHidCapabilities PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtHidCapabilities PRIVATE hid setupapi)
+set_target_properties(DfgtHidCapabilities PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Opt-in one-shot lab probe; not installed or automatically executed.
+add_executable(DfgtNativeModeProbe tests/NativeModeProbe.cpp)
+target_compile_features(DfgtNativeModeProbe PRIVATE cxx_std_20)
+target_compile_definitions(DfgtNativeModeProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtNativeModeProbe PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtNativeModeProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtNativeModeProbe PRIVATE hid setupapi)
+set_target_properties(DfgtNativeModeProbe PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Isolated watchdog test client; no automatic execution or installation.
+add_executable(DfgtWatchdogProbe tests/WatchdogProbe.cpp)
+target_compile_features(DfgtWatchdogProbe PRIVATE cxx_std_20)
+target_compile_definitions(DfgtWatchdogProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtWatchdogProbe PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtWatchdogProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+set_target_properties(DfgtWatchdogProbe PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

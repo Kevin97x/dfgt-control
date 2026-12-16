@@ -107,7 +107,9 @@ public:
         if (path == nullptr || path[0] == L'\0') return E_INVALIDARG;
         Close();
         if (!WaitNamedPipeW(dfgt::ipc::PipeName, 2000)) {
-            return HRESULT_FROM_WIN32(GetLastError());
+            const auto error = GetLastError();
+            LogDiagnostic("pipe wait failed win32=%lu", static_cast<unsigned long>(error));
+            return HRESULT_FROM_WIN32(error);
         }
         {
             std::scoped_lock lock(mutex_);
@@ -119,7 +121,11 @@ public:
                 OPEN_EXISTING,
                 0,
                 nullptr);
-            if (pipe_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+            if (pipe_ == INVALID_HANDLE_VALUE) {
+                const auto error = GetLastError();
+                LogDiagnostic("pipe open failed win32=%lu", static_cast<unsigned long>(error));
+                return HRESULT_FROM_WIN32(error);
+            }
             DWORD mode = PIPE_READMODE_MESSAGE;
             if (!SetNamedPipeHandleState(pipe_, &mode, nullptr, nullptr)) {
                 const auto result = HRESULT_FROM_WIN32(GetLastError());
@@ -216,16 +222,26 @@ private:
         if (pipe_ == INVALID_HANDLE_VALUE) return DIERR_NOTINITIALIZED;
         message.sequence = ++sequence_;
         DWORD written = 0;
-        if (!WriteFile(pipe_, &message, sizeof(message), &written, nullptr) ||
-            written != sizeof(message)) {
-            return HRESULT_FROM_WIN32(GetLastError());
+        const auto sent = WriteFile(pipe_, &message, sizeof(message), &written, nullptr);
+        if (!sent || written != sizeof(message)) {
+            const auto error = sent ? ERROR_INVALID_DATA : GetLastError();
+            LogDiagnostic("pipe write failed seq=%lu cmd=%lu bytes=%lu win32=%lu",
+                static_cast<unsigned long>(message.sequence),
+                static_cast<unsigned long>(message.command),
+                static_cast<unsigned long>(written), static_cast<unsigned long>(error));
+            return HRESULT_FROM_WIN32(error);
         }
 
         dfgt::ipc::Response response{};
         DWORD read = 0;
-        if (!ReadFile(pipe_, &response, sizeof(response), &read, nullptr) ||
-            read != sizeof(response)) {
-            return HRESULT_FROM_WIN32(GetLastError());
+        const auto received = ReadFile(pipe_, &response, sizeof(response), &read, nullptr);
+        if (!received || read != sizeof(response)) {
+            const auto error = received ? ERROR_INVALID_DATA : GetLastError();
+            LogDiagnostic("pipe read failed seq=%lu cmd=%lu bytes=%lu win32=%lu",
+                static_cast<unsigned long>(message.sequence),
+                static_cast<unsigned long>(message.command),
+                static_cast<unsigned long>(read), static_cast<unsigned long>(error));
+            return HRESULT_FROM_WIN32(error);
         }
         if (response.magic != dfgt::ipc::Magic ||
             response.version != dfgt::ipc::Version ||
@@ -233,6 +249,10 @@ private:
             response.sequence != message.sequence) {
             return E_FAIL;
         }
+        LogDiagnostic("pipe response seq=%lu cmd=%lu result=0x%08lx",
+            static_cast<unsigned long>(message.sequence),
+            static_cast<unsigned long>(message.command),
+            static_cast<unsigned long>(response.result));
         return response.result;
     }
 
