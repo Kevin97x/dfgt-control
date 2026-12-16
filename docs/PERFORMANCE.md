@@ -78,3 +78,31 @@ or physical input/motor latency. Message intervals include Windows delivery
 and scheduling jitter; multiple reports may share one message. No device
 instance IDs or raw button/axis values are recorded. The self-test covers
 percentile calculations only; CI never runs physical capture.
+
+## Isolated IPC experiment
+
+`DfgtIpcLatencyBenchmark` compares a 5 ms polling receiver with an
+overlapped event-driven receiver on a separate local test pipe, using the
+same message size as the FFB request. It records QPC time from immediately
+before client write to receiver completion, with warmup and 200 samples per
+mode. No device handle, real broker, game, force command or driver change
+is involved. Results include OS scheduling and cannot be equated to actual
+production dispatch or end-to-end motor latency. The CI smoke test checks
+transport correctness, not a timing threshold. Compile and run on the same
+reference PC before changing production IPC.
+
+## Wheel experience backlog
+
+- Audit effect fidelity (constant, spring, damper, friction, periodic effects,
+  envelopes and gain), with bounded output and safe stop behavior.
+- Validate steering center and linearity, 900-degree range, pedal mapping,
+  deadzone and calibration repeatability before offering optional tuning.
+- Prefer game-specific profiles, predictable gain settings and clear
+  connection/error status. Avoid excessive filtering that adds input delay.
+- Evaluate clipping, oscillation, abrupt torque transitions and sustained
+  force under controlled physical testing. Do not overdrive the stock motor
+  or raise electrical limits; mechanical refurbishment is not proof of
+  increased safe torque or thermal capacity.
+- Test sleep/resume, USB disconnect/reconnect, game crash, profile changes
+  and concurrent G HUB use. Preserve fail-safe, security and compatibility
+  requirements before increasing performance.
