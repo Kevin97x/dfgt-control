@@ -242,42 +242,50 @@ foreach ($path in @($installRoot,$shortcut) + $classes + $legacyClasses) {
     if (Test-Path -LiteralPath $path) { throw "Unexpected lifecycle artifact: $path" }
 }
 Assert-NoDevice
-for ($i = 0; $i -lt 2; $i++) {
-    $model = $fixtureModels[$i]
+
+. (Join-Path $package 'scripts\LegacyOemRecovery.ps1')
+$decodedModels = @(for ($i=0; $i -lt 2; $i++) {
+    $export = Join-Path $first.backup $installerExports[$i]
+    $decoded = ConvertTo-LegacyRegistryModel -Text (Get-Content -LiteralPath $export -Raw) -ExpectedRoot $originalRoots[$fixtureFiles[$i]]
+    Assert-True ($decoded.sections.Count -eq $fixtureModels[$i].sections.Count -and $decoded.valueCount -eq $fixtureModels[$i].valueCount) 'Installer export contains full synthetic model'
+    $decoded
+})
+$plan = Get-LegacyOemRecoveryPlan -MachineModel $decodedModels[0] -UserModel $decodedModels[1]
+Assert-True (-not $plan.hasConflicts -and @($plan.scopes | Where-Object state -eq 'expected-after-uninstall').Count -eq 2) 'Exact expected uninstall state in both hives'
+# A change to unrelated data in the second hive must prevent ALL writes,
+# even to the otherwise eligible first hive.
+$hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveKinds[1],[Microsoft.Win32.RegistryView]::Registry64)
+try {
+    $key = $hive.OpenSubKey($registryPath,$true)
+    try { $key.SetValue('Flags',[byte[]](9,9,9),[Microsoft.Win32.RegistryValueKind]::Binary) }
+    finally { $key.Dispose() }
+    $conflict = Get-LegacyOemRecoveryPlan -MachineModel $decodedModels[0] -UserModel $decodedModels[1]
+    Assert-True ($conflict.hasConflicts -and $conflict.scopes[0].state -eq 'expected-after-uninstall' -and $conflict.scopes[1].state -eq 'conflict') 'Detect unrelated binary change'
+    $message = ''
+    try { $null = Invoke-HostedLegacyOemRecovery -MachineModel $decodedModels[0] -UserModel $decodedModels[1] -DisposableHostedRunner }
+    catch { $message = $_.Exception.Message }
+    Assert-True ($message -match 'Unexpected OEM registry state') 'Recovery refuses conflict before writes'
+    $unchanged = Get-LegacyOemRecoveryPlan -MachineModel $decodedModels[0] -UserModel $decodedModels[1]
+    Assert-True ($unchanged.scopes[0].state -eq 'expected-after-uninstall') 'First hive untouched after second-hive conflict'
+    $key = $hive.OpenSubKey($registryPath,$true)
+    try { $key.SetValue('Flags',[byte[]](1,2,255),[Microsoft.Win32.RegistryValueKind]::Binary) }
+    finally { $key.Dispose() }
+}
+finally { $hive.Dispose() }
+$result = Invoke-HostedLegacyOemRecovery -MachineModel $decodedModels[0] -UserModel $decodedModels[1] -DisposableHostedRunner
+Assert-True ($result.verified -and $result.recoveredScopes -eq 2) 'Shared scoped recovery restores both OEM scopes'
+$again = Invoke-HostedLegacyOemRecovery -MachineModel $decodedModels[0] -UserModel $decodedModels[1] -DisposableHostedRunner
+Assert-True ($again.verified -and $again.recoveredScopes -eq 0) 'Repeated recovery is a no-op'
+for ($i=0; $i -lt 2; $i++) {
     $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hiveKinds[$i],[Microsoft.Win32.RegistryView]::Registry64)
     try {
-        $after = Compare-LegacyRegistryModel -Model $model -Hive $hive -RootPath $registryPath
-        Assert-True ($after.missingKeys -eq 3 -and $after.missingValues -eq 4 -and
-            $after.differingValues -eq 1 -and $after.extraValues -eq 0 -and
-            $after.extraChildKeys -eq 0 -and $after.matchingKeys -eq 6 -and
-            $after.matchingValues -eq 6) 'Actual uninstall leaves only expected OEM differences'
-        # Decode the real installer-generated export, not the original
-        # fixture text. Restore only removed force-feedback metadata and
-        # default pedal labels. Never restore shared COM registrations.
-        $export = Join-Path $first.backup $installerExports[$i]
-        $decoded = ConvertTo-LegacyRegistryModel -Text (Get-Content -LiteralPath $export -Raw) -ExpectedRoot $originalRoots[$fixtureFiles[$i]]
-        Assert-True ($decoded.sections.Count -eq $model.sections.Count -and $decoded.valueCount -eq $model.valueCount) 'Installer export contains full synthetic model'
-        foreach ($entry in $decoded.sections) {
-            if ($entry.relativeKey -eq 'OEMForceFeedback' -or
-                $entry.relativeKey.StartsWith('OEMForceFeedback\',[StringComparison]::OrdinalIgnoreCase)) {
-                Set-SyntheticSection -Hive $hive -Entry $entry
-            }
-            elseif ($entry.relativeKey -in @('Axes\1','Axes\2')) {
-                $default = @($entry.values | Where-Object name -eq '')
-                Assert-True ($default.Count -eq 1 -and $default[0].kind -eq [Microsoft.Win32.RegistryValueKind]::String) 'Original synthetic pedal label available'
-                $key = $hive.OpenSubKey(($registryPath + '\' + $entry.relativeKey),$true)
-                try { $key.SetValue('',$default[0].value,$default[0].kind) }
-                finally { $key.Dispose() }
-            }
-        }
-        $null = Assert-LegacyRehearsalMatch -Model $model -Hive $hive -Path $registryPath
-        $null = Assert-LegacyRehearsalMatch -Model $decoded -Hive $hive -Path $registryPath
-        Write-Host "PASS: Actual install/repair/uninstall and synthetic OEM metadata restore, scope $i"
-        # Delete only the known synthetic OEM fixture after exact comparison.
+        $null = Assert-LegacyRehearsalMatch -Model $fixtureModels[$i] -Hive $hive -Path $registryPath
+        $null = Assert-LegacyRehearsalMatch -Model $decodedModels[$i] -Hive $hive -Path $registryPath
         $hive.DeleteSubKeyTree($registryPath,$true)
     }
     finally { $hive.Dispose() }
 }
+
 foreach ($path in $oemRoots + $legacyClasses) {
     Assert-True (-not (Test-Path -LiteralPath $path)) 'Synthetic fixture removed; shared COM absent'
 }

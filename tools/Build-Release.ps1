@@ -127,6 +127,8 @@ $publicScripts = @(
     'Test-LegacyRegistryScope.ps1',
     'LegacyRegistryScope.ps1',
     'LegacyRegistryRehearsal.ps1',
+    'LegacyOemRecovery.ps1',
+    'Get-LegacyOemRecoveryPlan.ps1',
     'Test-LegacyRegistryRecovery.ps1',
     'LegacyRecoveryPlan.ps1',
     'LegacyPackageExport.ps1',
