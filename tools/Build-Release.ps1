@@ -63,6 +63,7 @@ Invoke-Checked dotnet @(
     '-o', (Join-Path $driver 'ui\publish'))
 
 if (-not $SkipTests) {
+    & (Join-Path $driver 'tests\VerifyHvciStack.Tests.ps1')
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',

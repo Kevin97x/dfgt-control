@@ -17,4 +17,4 @@ Use a disposable Windows test environment or a physical test machine with a veri
 | Manifest file hash mismatch | passed=false |
 | Both healthy DFGT nodes bound to signed Microsoft input.inf, HVCI and Secure Boot active, manifest and provider checks pass, no running legacy services | passed=true |
 
-The matrix is a proposed test plan, not completed test evidence. Verification is read-only. A passing result is not proof of game compatibility, safe motor behavior or complete removal of all legacy driver packages. Check these independently before release.
+The hardware-independent regression suite in `ffb-driver/tests/VerifyHvciStack.Tests.ps1` exercises these cases using mocked system queries and temporary files. It runs in the release build unless `-SkipTests` is used. Physical validation is still required; test results must be recorded from a successful run. Verification is read-only. A passing result is not proof of game compatibility, safe motor behavior or complete removal of all legacy driver packages. Check these independently before release.
