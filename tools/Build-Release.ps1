@@ -65,6 +65,7 @@ Invoke-Checked dotnet @(
 if (-not $SkipTests) {
     & (Join-Path $driver 'tests\VerifyHvciStack.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyMigrationInventory.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyRemovalEvidence.Tests.ps1')
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',
@@ -106,6 +107,7 @@ $publicScripts = @(
     'Backup-LogitechLegacyStack.ps1',
     'Install-DfgtFfb.ps1',
     'Remove-LogitechLegacyStack.ps1',
+    'LegacyRemovalEvidence.ps1',
     'Uninstall-DfgtFfb.ps1',
     'Verify-HvciStack.ps1'
 )
