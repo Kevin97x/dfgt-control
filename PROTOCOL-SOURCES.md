@@ -89,3 +89,29 @@ included in the installed runtime. Hosted CI only tests the no-wheel path.
 A physical report, validated upstream command sequence and reviewed bounded
 transport are required before authorizing a live switch. Multiple collections
 or a different revision/length require separate review.
+
+### Controlled native-mode transport probe
+
+Physical capabilities confirmed on C294 revision 1322: joystick usage 1/4,
+input/output lengths 8, feature length 0, one HID collection. The public
+Linux hid-lg4ff EXT_CMD9 DFGT sequence confirms the existing two vectors:
+reset-mode policy then DFGT mode with detach. Windows WriteFile is used
+for HID output (Microsoft Learn, Sending HID Reports).
+
+DfgtNativeModeProbe is a separate lab executable, preview by default. It
+requires exactly one matching collection (rejects other C294/C298/C29A
+collections), the exact measured identity and capability profile, and a
+single output value capability with report ID zero. It checks the opened
+write handle again. Only explicit --switch-1322 may submit the two existing
+mode reports, once each, in order, and only if the first completes in full.
+No range/force reports, retry, automatic switch or fallback transport.
+The two-second wait per pending write requests cancellation on timeout;
+completion drain can take longer and is not an absolute kernel deadline.
+A detach can interrupt the second completion: inspect PnP rather than
+retry. Even two successful writes are not proof of native enumeration.
+Close games/joy.cpl; disconnect other wheels; keep the steering area clear
+and power disconnect accessible. Separately approve the physical switch.
+USB reset/power cycle may return the wheel to compatibility mode. Verify
+native PID/revision, Microsoft stacks and HVCI after the test. No firmware
+flash, kernel driver or installed runtime changes. Hosted CI only tests
+no-wheel enumeration, not transport or re-enumeration.
