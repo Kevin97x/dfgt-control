@@ -82,6 +82,16 @@ After reboot:
 .\scripts\Verify-HvciStack.ps1
 ```
 
+## Verify backup before rollback
+
+The backup script records the Windows build, account, computer, hashes of exported driver files, and both machine and per-user DFGT registry exports (or their recorded absence). It checks the export automatically. To repeat the read-only verification:
+
+```powershell
+.\scripts\Test-LegacyBackup.ps1 -BackupDirectory $backup.backupDirectory
+```
+
+A successful check establishes consistency with the recorded manifest only. It is not proof of authenticity, safe registry import, or a working restore. Keep an independent system backup. The legacy bus is still outside this procedure. Old backups without the new evidence must be recreated before migration. Never bypass Windows security policy to restore an incompatible driver.
+
 ## Rollback
 
 Uninstall only removes objects owned by the DFGT Control manifest:
@@ -90,7 +100,7 @@ Uninstall only removes objects owned by the DFGT Control manifest:
 .\scripts\Uninstall-DfgtFfb.ps1 -Confirm:$false
 ```
 
-Registry backups and exported driver packages are stored under
-`%PROGRAMDATA%\DfgtControl\backups`. Restore only the exact backup created for
+Installer registry backups are stored under `%PROGRAMDATA%\DfgtControl\backups`.
+Legacy driver exports and their registry evidence are under `%PROGRAMDATA%\DfgtControl\legacy-backups`. Restore only the exact backup created for
 the affected machine. Windows Update or a vendor installer may be safer than
 restoring an old package on a different Windows build.
