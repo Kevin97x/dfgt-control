@@ -100,3 +100,7 @@ and administrators full access. Remote clients are rejected.
 | Uninstall | Valid install manifest | Owned files/keys removed only | E2E | P0 |
 
 Physical tests are release evidence but are never run unattended in CI.
+
+## Performance engineering
+
+See [latency and performance engineering](PERFORMANCE.md) for measurement criteria, optimization targets and safety constraints.
