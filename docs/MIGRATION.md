@@ -58,6 +58,20 @@ unrelated device details before sharing.
 - Keep the C29A-only removal scope; do not broaden it merely because C294
   records appear disconnected. Do not force package or device removal.
 
+### Export all three legacy packages (experimental)
+
+The separate package-only export uses structured DISM inventory to identify
+exactly one Logitech 5.9.129.0 package for each original INF family, including
+packages without connected devices. It uses PnPUtil's export operation, checks
+required files and the original INF hash, and records file lengths and SHA256
+hashes in a separate package-export manifest. No removal or restore is
+authorized by that manifest. Missing, duplicate or untested package identities
+are refused. Keep this archive local; do not redistribute vendor binaries.
+
+This export does not replace the existing wheel/registry backup or an
+independent system backup. The real export and recovery must be verified
+on Windows before migration; the current automated tests use synthetic files.
+
 ## Before migration
 
 - Confirm the device is exactly `VID_046D&PID_C29A`.
