@@ -243,6 +243,12 @@ bool ProfileStore::Load(
                 !Validate(profile)) {
                 return false;
             }
+            // Translate only the original built-in desktop display name in memory.
+            // Preserve IDs, custom names and existing profile settings.
+            if (std::wstring_view(profile.hardware.id) == L"desktop" &&
+                profile.name == L"Escritorio") {
+                profile.name = L"Desktop";
+            }
             profiles.push_back(std::move(profile));
         }
         return true;
@@ -349,7 +355,7 @@ ProfileModel ProfileStore::DesktopProfile() {
         profile.hardware.id,
         L"desktop",
         _TRUNCATE);
-    profile.name = L"Escritorio";
+    profile.name = L"Desktop";
     profile.hardware.rangeDegrees = 900;
     profile.hardware.overallGain = 10000;
     profile.hardware.boundaryForce = 3000;

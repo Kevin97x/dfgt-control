@@ -22,6 +22,14 @@ used.
 - compatible with Windows Memory Integrity/HVCI;
 - backup-first migration and manifest-guarded uninstall.
 
+## Language
+
+English is the default language for the application, tray agent, diagnostic
+messages and project documentation. Keep stable profile IDs, protocol fields
+and user-defined profile names unchanged. The original built-in desktop name
+is recognized for compatibility with existing profile files. Windows-owned
+system dialogs may follow the operating system language.
+
 ## Supported hardware
 
 The first release supports the Logitech Driving Force GT:

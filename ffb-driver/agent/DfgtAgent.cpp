@@ -71,7 +71,7 @@ public:
         instance_ = instance;
         if (!InitialiseWindow()) return 10;
         if (!InitialiseControl()) {
-            UpdateTray(L"DFGT Control · broker no disponible");
+            UpdateTray(L"DFGT Control · broker unavailable");
         }
         hook_ = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -126,7 +126,7 @@ private:
             NIF_SHOWTIP;
         tray_.uCallbackMessage = kTrayMessage;
         tray_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-        wcscpy_s(tray_.szTip, L"DFGT Control · iniciando");
+        wcscpy_s(tray_.szTip, L"DFGT Control · starting");
         if (Shell_NotifyIconW(NIM_ADD, &tray_) != TRUE) {
             return false;
         }
@@ -163,7 +163,7 @@ private:
         if (FAILED(EnsureBroker())) return false;
         const auto path = dfgt::agent::FindDfgtDevicePath();
         if (!path || FAILED(control_.AttachDevice(*path))) {
-            UpdateTray(L"DFGT Control · volante desconectado");
+            UpdateTray(L"DFGT Control · wheel disconnected");
             return true;
         }
         ApplyProfile(profiles_.front());
@@ -230,7 +230,7 @@ private:
         const auto result =
             control_.ApplyProfile(profile.hardware);
         if (FAILED(result)) {
-            UpdateTray(L"DFGT Control · error al aplicar perfil");
+            UpdateTray(L"DFGT Control · could not apply profile");
             return;
         }
         activeProfile_ = profile.hardware.id;
@@ -276,14 +276,14 @@ private:
     void ShowMenu(POINT point) {
         const auto menu = CreatePopupMenu();
         if (menu == nullptr) return;
-        AppendMenuW(menu, MF_STRING, kMenuOpen, L"Abrir DFGT Control");
+        AppendMenuW(menu, MF_STRING, kMenuOpen, L"Open DFGT Control");
         AppendMenuW(
             menu,
             MF_STRING,
             kMenuEmergencyStop,
-            L"Parada de emergencia");
+            L"Emergency stop");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kMenuExit, L"Salir");
+        AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
         SetForegroundWindow(window_);
         TrackPopupMenu(
             menu,
@@ -348,7 +348,7 @@ private:
                 break;
             case kMenuEmergencyStop:
                 control_.EmergencyStop();
-                UpdateTray(L"DFGT Control · fuerza detenida");
+                UpdateTray(L"DFGT Control · force stop requested");
                 break;
             case kMenuExit:
                 PostQuitMessage(0);
