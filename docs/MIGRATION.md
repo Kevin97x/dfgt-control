@@ -40,12 +40,21 @@ Test input and force feedback before removing anything.
 
 ## Remove only the audited legacy stack
 
-The removal script is deliberately narrow. It verifies the DFGT replacement
-manifest before touching the known Logitech packages and preserves unrelated
-Logitech devices.
+The removal script is deliberately narrow and still supports wheel-only
+packages, not the legacy root-bus package. It validates the current published
+INF against the backup hash, checks recorded and current device bindings,
+checks backup and replacement files, and rechecks the wheel before deletion.
+An absent or ambiguous binding causes a refusal, not a forced removal. These
+checks do not prove that no indirect dependencies exist.
 
 Disconnect the wheel before removal. The script refuses to continue while a
 DFGT is present and refuses to remove a package shared by another device.
+Use the read-only preview first. Windows may refuse deletion of a package still
+in use; do not bypass the refusal with forced removal.
+
+```powershell
+.\scripts\Remove-LogitechLegacyStack.ps1 -BackupDirectory $backup.backupDirectory -WhatIf
+```
 
 ```powershell
 .\scripts\Remove-LogitechLegacyStack.ps1 `

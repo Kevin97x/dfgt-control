@@ -17,12 +17,12 @@ if (-not $principal.IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run the migration from an elevated PowerShell process.'
 }
-if (-not $Execute) {
+if (-not $Execute -and -not $WhatIfPreference) {
     throw 'Safety stop: pass -Execute only after reviewing the backup.'
 }
 
 $presentDfgt = @(
-    Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+    Get-PnpDevice -PresentOnly -ErrorAction Stop |
         Where-Object InstanceId -like '*VID_046D&PID_C29A*'
 )
 if ($presentDfgt) {
@@ -39,47 +39,33 @@ if ($snapshot.schemaVersion -ne 2 -or
     $snapshot.dfgtHardwareId -ne 'VID_046D&PID_C29A') {
     throw 'Unsupported or mismatched backup snapshot.'
 }
-$packageNames = @($snapshot.dfgtPackages)
-if (-not $packageNames -or
-    $packageNames.Count -gt 2 -or
-    $packageNames | Where-Object { $_ -notmatch '^oem[0-9]+\.inf$' }) {
+if ($snapshot.computer -ne $env:COMPUTERNAME -or
+    $snapshot.account -ne $identity.Name) {
+    throw 'Backup snapshot was created for a different computer or account.'
+}
+$packageNames = @($snapshot.dfgtPackages | Where-Object { $null -ne $_ })
+if ($packageNames.Count -eq 0 -or $packageNames.Count -gt 2 -or
+    @($packageNames | Where-Object { $_ -notmatch '^oem[0-9]+\.inf$' }).Count -gt 0 -or
+    @($packageNames | Sort-Object -Unique).Count -ne $packageNames.Count) {
     throw 'Snapshot package list is empty, malformed or unexpectedly broad.'
 }
 
-foreach ($packageName in $packageNames) {
-    $evidence = @($snapshot.packageEvidence |
-        Where-Object publishedName -eq $packageName)
+. (Join-Path $PSScriptRoot 'LegacyRemovalEvidence.ps1')
+function Assert-CurrentWheelPackage {
+    param([string]$PackageName)
+    $evidence = @($snapshot.packageEvidence | Where-Object publishedName -eq $PackageName)
     if ($evidence.Count -ne 1) {
-        throw "Backup evidence for $packageName is missing or ambiguous."
+        throw "Backup evidence for $PackageName is missing or ambiguous."
     }
-    $packageRoot = [IO.Path]::GetFullPath(
-        (Join-Path $resolvedBackup "driver-packages\$packageName")
-    ).TrimEnd('\')
-    foreach ($file in @($evidence[0].files)) {
-        $candidate = [IO.Path]::GetFullPath(
-            (Join-Path $packageRoot ([string]$file.relativePath)))
-        if (-not $candidate.StartsWith(
-                "$packageRoot\",
-                [StringComparison]::OrdinalIgnoreCase) -or
-            -not (Test-Path $candidate -PathType Leaf)) {
-            throw "Exported package evidence is missing or escaped: $candidate"
-        }
-        if ((Get-Item $candidate).Length -ne [long]$file.length -or
-            (Get-FileHash $candidate -Algorithm SHA256).Hash -ne
-                [string]$file.sha256) {
-            throw "Exported package evidence changed: $candidate"
-        }
-    }
-    $otherDevices = @(
-        Get-CimInstance Win32_PnPSignedDriver |
-            Where-Object {
-                $_.InfName -eq $packageName -and
-                $_.DeviceID -notlike '*VID_046D&PID_C29A*'
-            }
-    )
-    if ($otherDevices) {
-        throw "$packageName is also bound to non-DFGT devices; refusing removal."
-    }
+    $bindings = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction Stop |
+        Where-Object InfName -eq $PackageName)
+    Assert-DfgtWheelPackageEvidence -PackageName $PackageName -Evidence $evidence[0] `
+        -PackageRoot (Join-Path $resolvedBackup "driver-packages\$PackageName") `
+        -PublishedInfPath (Join-Path $env:windir "INF\$PackageName") `
+        -CurrentBindings $bindings
+}
+foreach ($packageName in $packageNames) {
+    Assert-CurrentWheelPackage -PackageName $packageName
 }
 
 $manifestPath = Join-Path $InstallRoot 'install-manifest.json'
@@ -92,35 +78,56 @@ if ([IO.Path]::GetFullPath([string]$manifest.installRoot).TrimEnd('\') -ne
     $resolvedInstall) {
     throw 'Replacement manifest does not match the requested install root.'
 }
-foreach ($file in $manifest.files) {
-    if (-not (Test-Path $file.path -PathType Leaf) -or
-        (Get-FileHash $file.path -Algorithm SHA256).Hash -ne $file.sha256) {
+$expectedFiles = @(
+    'bin\x64\DfgtDirectInputFfb.dll',
+    'bin\x86\DfgtDirectInputFfb.dll',
+    'bin\x64\DfgtFfbBroker.exe',
+    'bin\x64\DfgtAgent.exe',
+    'bin\x64\DfgtControl.exe'
+) | ForEach-Object { Join-Path $resolvedInstall $_ }
+$manifestFiles = @($manifest.files | Where-Object { $null -ne $_ })
+if ($manifestFiles.Count -ne $expectedFiles.Count -or
+    @($manifestFiles | Where-Object { $_.path -notin $expectedFiles }).Count -gt 0 -or
+    @($manifestFiles.path | Sort-Object -Unique).Count -ne $expectedFiles.Count) {
+    throw 'Replacement manifest does not contain exactly the required runtime files.'
+}
+foreach ($file in $manifestFiles) {
+    if (-not (Test-Path -LiteralPath $file.path -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $file.path -Algorithm SHA256).Hash -ne $file.sha256) {
         throw "Installed replacement evidence failed: $($file.path)"
     }
 }
 
+$removedPackages = @()
+$changed = $false
 if ($PSCmdlet.ShouldProcess(
         ($packageNames -join ', '),
         'Remove only backed-up DFGT Logitech packages')) {
     foreach ($packageName in $packageNames) {
-        & pnputil.exe /delete-driver $packageName /force
-        if ($LASTEXITCODE -ne 0) {
-            throw "pnputil failed to remove $packageName (exit $LASTEXITCODE)."
+        if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
+                Where-Object InstanceId -like '*VID_046D&PID_C29A*').Count -gt 0) {
+            throw 'The DFGT was reconnected; stopping migration.'
         }
+        Assert-CurrentWheelPackage -PackageName $packageName
+        # Do not force removal or uninstall devices. If Windows refuses, stop.
+        & pnputil.exe /delete-driver $packageName
+        if ($LASTEXITCODE -ne 0) {
+            throw "pnputil refused $packageName (exit $LASTEXITCODE). Do not force removal. Previously removed: $($removedPackages -join ', ')"
+        }
+        $removedPackages += $packageName
+        $changed = $true
     }
     & pnputil.exe /scan-devices
     if ($LASTEXITCODE -ne 0) { throw 'PnP device rescan failed.' }
 
     & (Join-Path $PSScriptRoot 'Install-DfgtFfb.ps1') `
         -InstallRoot $resolvedInstall -Confirm:$false
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Replacement registration repair failed.'
-    }
 }
 
 [pscustomobject]@{
-    changed = -not [bool]$WhatIfPreference
-    removedPackages = $packageNames
+    changed = $changed
+    plannedPackages = $packageNames
+    removedPackages = $removedPackages
     backupDirectory = $resolvedBackup
     installRoot = $resolvedInstall
     next = 'Reconnect the DFGT, verify Microsoft HID binding, then reboot before checking HVCI.'
