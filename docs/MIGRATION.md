@@ -74,6 +74,14 @@ hashes in a separate package-export manifest. No removal or restore is
 authorized by that manifest. Missing, duplicate or untested package identities
 are refused. Keep this archive local; do not redistribute vendor binaries.
 
+Recheck an existing package-only archive independently using
+`Test-LegacyPackageExport.ps1 -BackupDirectory <archive path>` in PowerShell 7
+on the same Windows computer, account and build. It checks all required
+files, INF hashes, recorded file lengths and SHA256 hashes, and refuses
+unexpected files or reparse points. It never uses manifest file paths as
+filesystem inputs and never grants removal or restoration authorization.
+A matching manifest is not proof of authenticity.
+
 This export does not replace the existing wheel/registry backup or an
 independent system backup. The real export and recovery must be verified
 on Windows before migration; the current automated tests use synthetic files.

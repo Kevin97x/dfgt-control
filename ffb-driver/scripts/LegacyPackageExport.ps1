@@ -144,3 +144,90 @@ function Get-LegacyExportFileEvidence {
         }
     }
 }
+
+
+# Recompute evidence from an existing archive. Never use manifest paths as
+# filesystem inputs; only the validated OEM names select package directories.
+function Test-LegacyPackageArchive {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string]$Computer,
+        [Parameter(Mandatory)][string]$Account,
+        [Parameter(Mandatory)][string]$WindowsBuild
+    )
+    $root = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
+    $item = Get-Item -LiteralPath $root -Force
+    if ($item -isnot [IO.DirectoryInfo]) { throw 'Archive directory required.' }
+    while ($null -ne $item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Archive path contains a reparse point.'
+        }
+        $item = $item.Parent
+    }
+    $entries = @(Get-ChildItem -LiteralPath $root -Force)
+    if (@($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -gt 0) {
+        throw 'Archive contains a reparse point.'
+    }
+    $manifestPath = Join-Path $root 'package-export-manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Archive manifest missing.' }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($manifest.schemaVersion -ne 1 -or $manifest.kind -ne 'legacy-package-export-only' -or
+        $manifest.removalAuthorized -isnot [bool] -or $manifest.removalAuthorized -or
+        $manifest.restoreAuthorized -isnot [bool] -or $manifest.restoreAuthorized) {
+        throw 'Unexpected archive schema or authorization state.'
+    }
+    if ($manifest.computer -ne $Computer -or $manifest.account -ne $Account -or
+        [string]$manifest.windowsBuild -ne $WindowsBuild) {
+        throw 'Archive computer, account or Windows build mismatch.'
+    }
+    $packages = @($manifest.packages)
+    if ($packages.Count -ne 3) { throw 'Expected exactly three archive packages.' }
+    $rows = @(foreach ($package in $packages) {
+        [pscustomobject]@{
+            Driver = $package.publishedName
+            OriginalFileName = $package.originalName
+            ProviderName = 'Logitech'
+            Version = $package.version
+        }
+    })
+    $plan = @(Get-LegacyPackageExportPlan -DriverStore $rows)
+    $expectedRoot = @('package-export-manifest.json') + @($plan | ForEach-Object { $_.publishedName })
+    if ($entries.Count -ne $expectedRoot.Count -or
+        @($entries | Where-Object { $_.Name -notin $expectedRoot }).Count -gt 0) {
+        throw 'Unexpected archive root entries.'
+    }
+    $verified = 0
+    foreach ($candidate in $plan) {
+        $package = @($packages | Where-Object publishedName -eq $candidate.publishedName)[0]
+        if ($package.originalName -ne $candidate.originalName -or
+            $package.infSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+            throw 'Invalid archive package metadata.'
+        }
+        $actual = @(Get-LegacyExportFileEvidence -Directory (Join-Path $root $candidate.publishedName) -Package $candidate -PublishedInfHash $package.infSha256)
+        $recorded = @($package.files)
+        if ($actual.Count -ne $recorded.Count) { throw 'Archive file count mismatch.' }
+        foreach ($file in $actual) {
+            $matches = @($recorded | Where-Object relativePath -eq $file.relativePath)
+            if ($matches.Count -ne 1 -or
+                $matches[0].length -ne $file.length -or
+                $matches[0].sha256 -ne $file.sha256) {
+                throw "Archive file evidence mismatch: $($candidate.publishedName)/$($file.relativePath)"
+            }
+            $verified++
+        }
+    }
+    [ordered]@{
+        verified = $true
+        packageCount = $plan.Count
+        fileCount = $verified
+        removalAuthorized = $false
+        restoreAuthorized = $false
+        backupDirectory = $root
+        limitations = @(
+            'Checks archive consistency with its own manifest, not authenticity.',
+            'Does not verify registry recovery, driver loading or rollback.',
+            'No files, drivers or registry settings are changed.'
+        )
+    }
+}
