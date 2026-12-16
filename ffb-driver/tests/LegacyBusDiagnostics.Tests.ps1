@@ -82,4 +82,27 @@ $r = Invoke-LegacyDiagnosticCommand -File $cmd -Arguments @('/d','/c','echo fixt
 Assert-True ($r.exitCode -eq 0 -and ($r.output -join ' ') -match 'fixture') 'Preserve successful native output'
 $r = Invoke-LegacyDiagnosticCommand -File $cmd -Arguments @('/d','/c','exit 7')
 Assert-True ($r.exitCode -eq 7) 'Preserve nonzero diagnostic exit code'
+# Regression for physical audit: disconnected C294 and WmVirHid children
+# were missing from the CIM-based candidate report.
+$historical = @(
+    [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C29A\TEST' }
+    [pscustomobject]@{ InstanceId = 'HID\VID_046D&PID_C29A\OLD' }
+    [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C294\OLD' }
+    [pscustomobject]@{ InstanceId = 'HID\VID_046D&PID_C294\OLD' }
+    [pscustomobject]@{ InstanceId = 'LogiDevice\WmVirtualDevice\TEST' }
+    [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C08B\MOUSE' }
+    [pscustomobject]@{ InstanceId = 'ROOT\SYSTEM\0001' }
+    [pscustomobject]@{ InstanceId = 'USB\VID_046D&PID_C2940\OTHER' }
+)
+$r = @(Get-LegacyHistoricalTargets -Devices $historical -PresentIds @('USB\VID_046D&PID_C29A\TEST'))
+Assert-True ($r.Count -eq 5) 'Include historical identities without CIM bindings'
+Assert-True (@($r | Where-Object role -eq 'shared-compatibility-identity').Count -eq 2) 'Distinguish shared compatibility PID'
+Assert-True (@($r | Where-Object role -eq 'legacy-virtual-hid-identity').Count -eq 1) 'Include legacy virtual HID children'
+Assert-True (@($r | Where-Object { -not $_.present }).Count -eq 4) 'Distinguish disconnected identities'
+Assert-True (@($r | Where-Object removalAuthorized).Count -eq 0) 'Never authorize historical device deletion'
+Assert-True (@($r | Where-Object id -match 'C08B|C2940|ROOT\\SYSTEM').Count -eq 0) 'Exclude mouse and unrelated identities'
+$r = @(Get-LegacyHistoricalTargets -Devices @($historical[0], $historical[0]) -PresentIds @())
+Assert-True ($r.Count -eq 1 -and -not $r[0].present) 'Deduplicate historical identities'
+$r = @(Get-LegacyHistoricalTargets -Devices @() -PresentIds @())
+Assert-True ($r.Count -eq 0) 'Empty historical inventory'
 Write-Host "Legacy bus diagnostics tests passed: $script:passed"

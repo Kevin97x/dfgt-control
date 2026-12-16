@@ -40,6 +40,24 @@ authorize deletion. Do not publish unredacted device IDs or service paths.
 Automatic bus removal remains disabled pending physical review and a tested
 recovery procedure.
 
+### Historical device and package evidence
+
+A physical audit revealed disconnected C294 wheel identities and disconnected
+WmVirHid children of the old root bus. CIM-based candidate enumeration alone
+did not show these. The extended report includes historical identities and
+raw global PnP and driver-store output (schema 2). Review locally and redact
+unrelated device details before sharing.
+
+- C294 is a shared compatibility PID, not exclusive proof of a Driving Force GT.
+- Check all three original INF families: wmjoyhid.inf, wmvirhid.inf and wmbenum.inf.
+  OEM numbers vary by machine.
+- A zero service-dependent count does not rule out PnP child devices.
+- Do not use the current wheel-only migration on a system with additional
+  C294 bindings or legacy virtual HID children until scoped backup, recovery,
+  and native-mode initialization have been validated.
+- Keep the C29A-only removal scope; do not broaden it merely because C294
+  records appear disconnected. Do not force package or device removal.
+
 ## Before migration
 
 - Confirm the device is exactly `VID_046D&PID_C29A`.
