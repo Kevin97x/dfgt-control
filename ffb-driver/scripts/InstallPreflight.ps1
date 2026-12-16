@@ -32,7 +32,8 @@ function Get-VerifiedReleaseRuntime {
                 throw "Release path contains a reparse point: $($item.FullName)"
             }
             if ($item.FullName -eq $root) { break }
-            $item = if ($item.PSIsContainer) { $item.Parent } else { $item.Directory }
+            # DirectoryInfo.Parent returns a .NET object without provider-added properties.
+            $item = if ($item -is [IO.DirectoryInfo]) { $item.Parent } else { $item.Directory }
         }
         $path
     }
