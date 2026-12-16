@@ -60,6 +60,12 @@ unrelated device details before sharing.
 
 ### Export all three legacy packages (experimental)
 
+Run the package export from elevated 64-bit PowerShell 7. The DISM inventory
+is executed in a separate, profile-free Windows PowerShell 5.1 process to
+avoid PowerShell 7 module/COM registration compatibility failures. A failed
+child process or invalid response stops the export before any package is
+copied; no execution policy or security settings are changed.
+
 The separate package-only export uses structured DISM inventory to identify
 exactly one Logitech 5.9.129.0 package for each original INF family, including
 packages without connected devices. It uses PnPUtil's export operation, checks

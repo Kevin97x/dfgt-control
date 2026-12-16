@@ -60,4 +60,32 @@ try {
 finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
+function New-Envelope {
+    param([string]$Json)
+    [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+}
+$fixture = New-Fixture
+$rows = @($fixture | ForEach-Object {
+    [pscustomobject]@{
+        Driver = $_.Driver
+        OriginalFileName = $_.OriginalFileName
+        ProviderName = $_.ProviderName
+        Version = [string]$_.Version
+    }
+})
+$rows[0].OriginalFileName = 'C:\Störé\wmjoyhid.inf'
+$envelope = New-Envelope (ConvertTo-Json -InputObject $rows -Compress)
+$decoded = @(ConvertFrom-LegacyDriverStoreEnvelope -Lines @($envelope) -ExitCode 0)
+Assert-True ($decoded.Count -eq 4 -and $decoded[0].OriginalFileName -ceq $rows[0].OriginalFileName) 'Preserve Unicode paths across Windows PowerShell bridge'
+Assert-True (@(Get-LegacyPackageExportPlan -DriverStore $decoded).Count -eq 3) 'Decoded versions and identities feed export plan'
+Assert-True (@(ConvertFrom-LegacyDriverStoreEnvelope -Lines @((New-Envelope '[]')) -ExitCode 0).Count -eq 0) 'Preserve empty inventory'
+Assert-Throws { ConvertFrom-LegacyDriverStoreEnvelope -Lines @($envelope) -ExitCode 1 } 'failed \(exit 1\)' 'Reject child process failure'
+Assert-Throws { ConvertFrom-LegacyDriverStoreEnvelope -Lines @($envelope,'warning') -ExitCode 0 } 'Unexpected DISM' 'Reject extra child output'
+Assert-Throws { ConvertFrom-LegacyDriverStoreEnvelope -Lines @() -ExitCode 0 } 'Unexpected DISM' 'Reject absent child output'
+Assert-Throws { ConvertFrom-LegacyDriverStoreEnvelope -Lines @('aaaa') -ExitCode 0 } 'Invalid DISM' 'Reject invalid envelope'
+Assert-Throws { ConvertFrom-LegacyDriverStoreEnvelope -Lines @((New-Envelope '{}')) -ExitCode 0 } 'Expected a DISM inventory array' 'Reject nonarray JSON'
+# Real read-only Windows runner integration: exercise the exact DISM bridge,
+# not just synthetic fixtures. A hosted runner need not have Logitech drivers.
+$actual = @(Get-LegacyDriverStoreInventory)
+Assert-True (@($actual | Where-Object { $_.Driver -isnot [string] }).Count -eq 0) 'Live Windows PowerShell DISM inventory bridge'
 Write-Host "Legacy package export tests passed: $script:passed"
