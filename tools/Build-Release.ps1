@@ -58,7 +58,8 @@ Invoke-Checked cmake @(
     'DfgtRawInputBaseline',
     'DfgtIpcLatencyBenchmark',
     'DfgtOverlappedPipeTests',
-    'DfgtTimingSamplesTests')
+    'DfgtTimingSamplesTests',
+    'DfgtConstantReportCacheTests')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
