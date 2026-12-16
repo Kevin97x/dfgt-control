@@ -66,3 +66,35 @@ function Assert-DfgtWheelPackageEvidence {
         throw "Exported package has no INF matching the current published INF: $PackageName"
     }
 }
+
+
+# Conservative stop for observed historical compatibility identities and
+# legacy virtual children. This does not establish exclusive package binding.
+function Assert-LegacyHistoricalMigrationScope {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AllDevices)
+
+    if ($AllDevices.Count -eq 0) {
+        throw 'All-device PnP inventory is empty; refusing migration.'
+    }
+    foreach ($device in $AllDevices) {
+        if ($null -eq $device -or $null -eq $device.PSObject.Properties['InstanceId'] -or
+            $device.InstanceId -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($device.InstanceId)) {
+            throw 'Invalid all-device PnP inventory; refusing migration.'
+        }
+        if ($device.InstanceId -match '^(USB|HID)\\VID_046D&PID_C294(?:&|\\|$)' -or
+            $device.InstanceId -match '^LogiDevice\\WmVirtualDevice(?:\\|$)') {
+            throw 'Historical C294 or legacy virtual HID device found. Wheel-only migration is blocked pending a validated scoped recovery procedure.'
+        }
+    }
+}
+
+function Assert-LegacyHistoricalMigrationScopeCurrent {
+    [CmdletBinding()]
+    param()
+    # Deliberately omit -PresentOnly. An unplugged device is not proof that
+    # its package or virtual-device dependencies are safe to remove.
+    $allDevices = @(Get-PnpDevice -ErrorAction Stop)
+    Assert-LegacyHistoricalMigrationScope -AllDevices $allDevices
+}

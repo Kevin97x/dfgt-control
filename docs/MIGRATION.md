@@ -119,6 +119,18 @@ Test input and force feedback before removing anything.
 
 ## Remove only the audited legacy stack
 
+The removal script now performs a conservative all-device PnP gate before
+previewing removal and again before each deletion. Any present or historical
+C294 USB/HID identity or legacy WmVirtualDevice child blocks wheel-only
+migration, even when unplugged. A failed, empty or malformed inventory is
+also a refusal. This gate intentionally does not distinguish whether a C294
+record belongs to this physical wheel. Do not remove historical device
+records just to pass the gate. The existing CIM package evidence checks
+remain in place; this additional check does not establish exclusive
+bindings for all possible devices or prove recovery. Actual migration on
+the audited physical configuration remains blocked pending scoped recovery.
+
+
 The removal script is deliberately narrow and still supports wheel-only
 packages, not the legacy root-bus package. It validates the current published
 INF against the backup hash, checks recorded and current device bindings,
