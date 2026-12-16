@@ -1,7 +1,88 @@
 # Migration from Logitech Gaming Software
 
+**STOP:** The historical install/removal examples below are not authorization
+for migration on the audited reference PC. Follow the in-place migration
+checkpoints below. No automatic removal is authorized.
+
 Migration changes kernel driver packages and should be treated as a reversible
 system operation.
+
+## Current release gate: in-place migration with verified recovery
+
+The reference PC has a native revision 1322 USB/HID parent-child pair.
+Both nodes currently use Logitech 5.9.129.0. USB has the WmHidLo lower
+filter; HID uses WmFilter and the Microsoft hidgamepad.inf extension.
+PnPUtil reports Microsoft Windows as signer for these compatible nodes:
+
+| Node | INF / section | Matching ID | Rank |
+| --- | --- | --- | --- |
+| USB | input.inf / HID_Inst | USB\\Class_03 | 0x00ff3205 |
+| HID game controller | input.inf / HID_Raw_Inst | HID_DEVICE_SYSTEM_GAME | 0x00ff1003 |
+| HID generic | input.inf / HID_Raw_Inst | HID_DEVICE | 0x00ff1005 |
+
+The OEM rank is 0x00ff0001 for both nodes; candidate availability is not
+proof that a rebind will work or persist. Secure Boot is enabled and VBS
+is running, but HVCI is not running on the reference installation.
+The cause of absent HVCI has not been established.
+
+### Primary track: existing Windows installation
+
+The reference operator explicitly prefers migration of the existing
+installation, without reinstalling Windows. A clean SSD or VM is an
+optional additional compatibility test, not a prerequisite for this track.
+A supported installer must handle legacy installations as well as clean
+ones; universal compatibility cannot be guaranteed.
+
+1. Before modifying drivers, establish an independently recoverable image
+   of the existing system (including boot partitions), accessible recovery
+   media and any BitLocker recovery key. Verify the backup and recovery
+   path. Existing driver/registry archives are supplemental, not an image.
+2. Identify the installed Logitech Gaming Software 5.10 uninstall entry
+   from the normal uninstall registry inventory. Do not query Win32_Product
+   or execute an unreviewed uninstall string. Inspect Windows Security's
+   incompatible driver list and current HVCI state. Distinguish the old
+   software and three legacy INF families from G HUB and unrelated devices.
+3. With the wheel disconnected from USB and motor power, use the reviewed
+   vendor uninstall path if available and separately approved. Reboot and
+   inventory the remaining packages, all device bindings (including
+   disconnected devices), service states and filters. Do not assume that
+   application uninstall removed all drivers. Preserve G HUB, mouse,
+   keyboard and unrelated packages.
+4. Evaluate remaining legacy packages individually by original INF,
+   provider, version, hash, and current device dependencies. OEM numbers
+   are machine-specific. Prefer supported PnP operations, no forced deletion,
+   no manual SYS deletion, no blanket vendor matching. The existing
+   removal gate stays enabled. Historical C294 and virtual children need
+   reviewed disposition; do not delete records merely to bypass the gate.
+   Stop if dependencies or ownership are uncertain. A device-specific
+   Microsoft binding is an alternative if safe, but might not remove
+   HVCI blockers or survive reconnect.
+5. Verify native Microsoft USB and game-controller HID bindings, parent
+   relation, removal of old active filters, input and reconnect/reboot
+   persistence. If a compatibility PID appears, stop for separate native
+   mode validation. Enable Memory Integrity through supported Windows
+   Security UI only after reviewing blockers and recovery readiness;
+   verify SecurityServicesRunning contains 2 after reboot. Never weaken
+   security to load an old driver. Secure Boot remains enabled.
+6. Only after explicit approval and package verification, install the
+   reviewed alpha with the wheel disconnected. Start with experimental
+   force optimizations off. Review agent/broker startup before applying
+   motor power. Separate approval checkpoints for powered calibration and
+   bounded low-force tests. Keep power disconnect accessible. Stop for
+   unexpected motion, abnormal sound, heat, input loss or stop failures.
+7. Validate both COM bitnesses, ownership, HVCI, input, 900-degree range,
+   bounded force, fail-safe timing and games. Validate rollback before
+   any release. A clean install or synthetic registry recovery does not
+   prove legacy migration or physical compatibility.
+
+No new production cleanup command is introduced here. Actual removal
+remains gated on recovery readiness, reviewed scope and operator approval.
+The existing scripts do not implement complete driver/device rollback.
+
+Official guidance:
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-device-manager-to-uninstall-devices-and-driver-packages
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax
+- https://support.microsoft.com/en-us/windows/hardware/drivers/a-driver-can-t-load-on-this-device
 
 ## Read-only inventory
 
