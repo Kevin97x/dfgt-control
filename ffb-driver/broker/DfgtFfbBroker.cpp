@@ -835,12 +835,25 @@ int RunClient(
         }
         const auto writeStatus = WriteResponse(
             pipe, message.sequence, result, state, forceActive, leaseDeadline);
+        if (diagnostics) {
+            std::wcout << L"{\"event\":\"response-status\",\"sequence\":"
+                << message.sequence << L",\"win32\":" << writeStatus
+                << L"}\n" << std::flush;
+        }
         if (writeStatus != ERROR_SUCCESS) {
             std::scoped_lock lock(state.mutex);
+            std::wcout << L"{\"event\":\"response-failure\",\"sequence\":"
+                << message.sequence << L",\"win32\":" << writeStatus
+                << L",\"lastDeviceResult\":" << state.lastResult
+                << L"}\n" << std::flush;
             state.lastResult = state.device.StopAll();
             state.ffbClientConnected = false;
             ++state.failSafeCount;
             if (!state.controlClientConnected) state.device.SetRange(900);
+            if (diagnostics) {
+                std::wcout << L"{\"event\":\"response-failure-cleanup\",\"stopResult\":"
+                    << state.lastResult << L"}\n" << std::flush;
+            }
             return 0;
         }
         if (capture && SUCCEEDED(result))
@@ -1068,7 +1081,12 @@ int wmain(int argc, wchar_t** argv) {
         }
 
         dfgt::pipe::Operation connection;
-        if (connection.Connect(pipe) == ERROR_SUCCESS) {
+        const auto connectResult = connection.Connect(pipe);
+        if (diagnostics) {
+            std::wcout << L"{\"event\":\"session-connect\",\"win32\":"
+                << connectResult << L"}\n" << std::flush;
+        }
+        if (connectResult == ERROR_SUCCESS) {
             RunClient(
                 pipe,
                 state,
@@ -1076,7 +1094,12 @@ int wmain(int argc, wchar_t** argv) {
                 suppressForceWrites,
                 measureTiming);
         }
-        DisconnectNamedPipe(pipe);
+        const BOOL disconnected = DisconnectNamedPipe(pipe);
+        const DWORD disconnectError = disconnected ? ERROR_SUCCESS : GetLastError();
         CloseHandle(pipe);
+        if (diagnostics) {
+            std::wcout << L"{\"event\":\"session-disconnect\",\"win32\":"
+                << disconnectError << L"}\n" << std::flush;
+        }
     }
 }
