@@ -68,6 +68,7 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\LegacyRemovalEvidence.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyBackupVerification.Tests.ps1')
     & (Join-Path $driver 'tests\UninstallOwnership.Tests.ps1')
+    & (Join-Path $driver 'tests\InstallPreflight.Tests.ps1')
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',
@@ -109,6 +110,7 @@ $publicScripts = @(
     'Backup-LogitechLegacyStack.ps1',
     'Test-LegacyBackup.ps1',
     'Install-DfgtFfb.ps1',
+    'InstallPreflight.ps1',
     'Remove-LogitechLegacyStack.ps1',
     'LegacyRemovalEvidence.ps1',
     'Uninstall-DfgtFfb.ps1',

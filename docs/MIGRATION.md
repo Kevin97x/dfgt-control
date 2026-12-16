@@ -33,8 +33,23 @@ do not add a bus package manually to its backup manifest.
 ```powershell
 $backup = .\scripts\Backup-LogitechLegacyStack.ps1 |
   ConvertFrom-Json
+```
+
+Disconnect the wheel from USB and power. Use the extracted release ZIP with its
+manifest and verify the published ZIP checksum through a trusted channel.
+Preview installation before applying it:
+
+```powershell
+.\scripts\Install-DfgtFfb.ps1 -WhatIf
 .\scripts\Install-DfgtFfb.ps1 -Confirm:$false
 ```
+
+Reconnect only after installation completes. The installer accepts the default
+Program Files location only and refuses to overwrite a nonempty directory.
+The internal `-Repair` mode is reserved for an existing verified installation;
+it preserves the initial registry backup reference. Custom paths and direct
+installation from build folders are no longer supported. These checks are not
+authentication of the publisher or proof of transactional rollback.
 
 Test input and force feedback before removing anything.
 

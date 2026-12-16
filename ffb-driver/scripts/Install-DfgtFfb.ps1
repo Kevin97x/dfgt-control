@@ -1,7 +1,8 @@
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [string]$InstallRoot = (Join-Path $env:ProgramFiles 'DfgtControl'),
-    [string]$BackupRoot = (Join-Path $env:ProgramData 'DfgtControl\backups')
+    [string]$BackupRoot = (Join-Path $env:ProgramData 'DfgtControl\backups'),
+    [switch]$Repair
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,38 +14,28 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Run the installer from an elevated PowerShell process.'
 }
 
-$driverRoot = Split-Path -Parent $PSScriptRoot
-function Resolve-Artifact {
-    param([Parameter(Mandatory)][string[]]$Candidates)
-    foreach ($candidate in $Candidates) {
-        $path = Join-Path $driverRoot $candidate
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            return $path
-        }
-    }
-    return Join-Path $driverRoot $Candidates[0]
+if (-not [Environment]::Is64BitProcess -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
+    throw 'Use 64-bit PowerShell on x64 Windows.'
+}
+if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
+        Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
+    throw 'Disconnect the DFGT from USB and power before installing or repairing.'
 }
 
-$provider64 = Resolve-Artifact @(
-    'bin\x64\DfgtDirectInputFfb.dll',
-    'build-x64\Release\DfgtDirectInputFfb.dll')
-$provider32 = Resolve-Artifact @(
-    'bin\x86\DfgtDirectInputFfb.dll',
-    'build-x86\Release\DfgtDirectInputFfb.dll')
-$broker = Resolve-Artifact @(
-    'bin\x64\DfgtFfbBroker.exe',
-    'build-x64\Release\DfgtFfbBroker.exe')
-$agent = Resolve-Artifact @(
-    'bin\x64\DfgtAgent.exe',
-    'build-x64\Release\DfgtAgent.exe')
-$ui = Resolve-Artifact @(
-    'bin\x64\DfgtControl.exe',
-    'ui\publish\DfgtControl.exe')
-foreach ($artifact in @($provider64, $provider32, $broker, $agent, $ui)) {
-    if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
-        throw "Required release artifact is missing: $artifact"
-    }
+. (Join-Path $PSScriptRoot 'InstallPreflight.ps1')
+. (Join-Path $PSScriptRoot 'UninstallOwnership.ps1')
+$InstallRoot = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+Assert-DfgtInstallTarget -InstallRoot $InstallRoot -ExpectedRoot (Join-Path $env:ProgramFiles 'DfgtControl') -Repair:$Repair
+
+$previousManifest = $null
+if ($Repair) {
+    $previousManifest = Get-Content -LiteralPath (Join-Path $InstallRoot 'install-manifest.json') -Raw | ConvertFrom-Json
+    $null = @(Get-VerifiedDfgtOwnedFiles -InstallRoot $InstallRoot -Manifest $previousManifest -Account $identity.Name)
 }
+
+$driverRoot = Split-Path -Parent $PSScriptRoot
+$runtime = @(Get-VerifiedReleaseRuntime -PackageRoot $driverRoot)
+$provider64, $provider32, $broker, $agent, $ui = $runtime
 
 $clsid = '{806A045D-E7E8-491E-A607-31495A7BF4A3}'
 $oemRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C29A'
@@ -56,6 +47,56 @@ $class32 = "HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\$clsid"
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $legacyRunName = 'DfgtFfbBroker'
 $runName = 'DfgtControlAgent'
+
+# Do not replace registrations or shortcuts owned by another installation.
+$expectedClasses = @(
+    @{ Path = $class64; Dll = (Join-Path $InstallRoot 'bin\x64\DfgtDirectInputFfb.dll') }
+    @{ Path = $class32; Dll = (Join-Path $InstallRoot 'bin\x86\DfgtDirectInputFfb.dll') }
+)
+foreach ($class in $expectedClasses) {
+    if (Test-Path -LiteralPath $class.Path) {
+        $inProc = Join-Path $class.Path 'InProcServer32'
+        if (-not $Repair -or -not (Test-Path -LiteralPath $inProc) -or
+            (Get-Item -LiteralPath $inProc).GetValue('') -ne $class.Dll) {
+            throw "Existing COM registration ownership conflict: $($class.Path)"
+        }
+    }
+}
+$expectedRunTargets = @{
+    DfgtFfbBroker = (Join-Path $InstallRoot 'bin\x64\DfgtFfbBroker.exe')
+    DfgtControlAgent = (Join-Path $InstallRoot 'bin\x64\DfgtAgent.exe')
+}
+if (Test-Path -LiteralPath $runKey) {
+    $key = Get-Item -LiteralPath $runKey
+    foreach ($name in $expectedRunTargets.Keys) {
+        if ($name -in $key.GetValueNames()) {
+            $actual = [string]$key.GetValue($name)
+            if (-not $Repair -or ($actual -ne $expectedRunTargets[$name] -and
+                    $actual -ne ('"' + $expectedRunTargets[$name] + '"'))) {
+                throw "Existing autostart ownership conflict: $name"
+            }
+        }
+    }
+}
+$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'DFGT Control.lnk'
+if (Test-Path -LiteralPath $shortcutPath) {
+    if (-not $Repair -or -not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) {
+        throw 'Existing start menu shortcut ownership conflict.'
+    }
+    $shell = New-Object -ComObject WScript.Shell
+    if ($shell.CreateShortcut($shortcutPath).TargetPath -ne (Join-Path $InstallRoot 'bin\x64\DfgtControl.exe')) {
+        throw 'Existing start menu shortcut ownership conflict.'
+    }
+}
+$legacyClsid = '{8D533A4E-7A5F-11D3-8297-0050DA1A72D3}'
+foreach ($root in @($ffRoot, $userFfRoot)) {
+    if (Test-Path -LiteralPath $root) {
+        $current = Get-ItemPropertyValue -LiteralPath $root -Name CLSID -ErrorAction SilentlyContinue
+        if ($current -and $current -ne $legacyClsid -and (-not $Repair -or $current -ne $clsid)) {
+            throw "Unexpected force feedback provider: $root"
+        }
+    }
+}
 
 function New-EffectAttributes {
     param(
@@ -101,7 +142,7 @@ $effects = @(
 )
 
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$backup = Join-Path $BackupRoot $timestamp
+$backup = Join-Path $BackupRoot ($timestamp + '-' + [guid]::NewGuid().ToString('N'))
 $bin64 = Join-Path $InstallRoot 'bin\x64'
 $bin32 = Join-Path $InstallRoot 'bin\x86'
 $installedProvider64 = Join-Path $bin64 'DfgtDirectInputFfb.dll'
@@ -110,7 +151,12 @@ $installedBroker = Join-Path $bin64 'DfgtFfbBroker.exe'
 $installedAgent = Join-Path $bin64 'DfgtAgent.exe'
 $installedUi = Join-Path $bin64 'DfgtControl.exe'
 
+$changed = $false
 if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and registry')) {
+    if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
+            Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
+        throw 'The DFGT was reconnected; stopping installation.'
+    }
     New-Item -ItemType Directory -Path $backup, $bin64, $bin32 -Force | Out-Null
 
     if (Test-Path -LiteralPath $oemRoot) {
@@ -201,7 +247,8 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
         installedAt = (Get-Date).ToString('o')
         installedBy = $identity.Name
         installRoot = $InstallRoot
-        backup = $backup
+        backup = if ($Repair) { $previousManifest.backup } else { $backup }
+        latestRegistrationBackup = $backup
         providerClsid = $clsid
         registrationScopes = @('HKLM', 'HKCU')
         effects = @($effects | ForEach-Object { $_.Name })
@@ -221,6 +268,7 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
         (Join-Path $InstallRoot 'install-manifest.json'),
         $manifestJson,
         [Text.UTF8Encoding]::new($false))
+    $changed = $true
 }
 
 [pscustomobject]@{
@@ -229,5 +277,5 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
     providerClsid = $clsid
     advertisedEffects = @($effects | ForEach-Object { $_.Name })
     requiresBrokerStart = $true
-    changed = -not [bool]$WhatIfPreference
+    changed = $changed
 } | ConvertTo-Json -Depth 5

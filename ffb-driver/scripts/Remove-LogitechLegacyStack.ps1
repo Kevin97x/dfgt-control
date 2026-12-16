@@ -123,7 +123,7 @@ if ($PSCmdlet.ShouldProcess(
     if ($LASTEXITCODE -ne 0) { throw 'PnP device rescan failed.' }
 
     & (Join-Path $PSScriptRoot 'Install-DfgtFfb.ps1') `
-        -InstallRoot $resolvedInstall -Confirm:$false
+        -InstallRoot $resolvedInstall -Repair -Confirm:$false
 }
 
 [pscustomobject]@{
