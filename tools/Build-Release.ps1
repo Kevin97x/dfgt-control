@@ -69,6 +69,7 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\LegacyBackupVerification.Tests.ps1')
     & (Join-Path $driver 'tests\UninstallOwnership.Tests.ps1')
     & (Join-Path $driver 'tests\InstallPreflight.Tests.ps1')
+    & (Join-Path $driver 'tests\LegacyBusDiagnostics.Tests.ps1')
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',
@@ -107,6 +108,8 @@ Copy-Item (Join-Path $release86 'DfgtDirectInputFfb.dll') `
     (Join-Path $stage 'bin\x86')
 $publicScripts = @(
     'Get-LegacyMigrationInventory.ps1',
+    'Get-LegacyBusDiagnostics.ps1',
+    'LegacyBusDiagnostics.ps1',
     'Backup-LogitechLegacyStack.ps1',
     'Test-LegacyBackup.ps1',
     'Install-DfgtFfb.ps1',

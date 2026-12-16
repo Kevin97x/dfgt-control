@@ -22,6 +22,24 @@ IDs before sharing the JSON publicly.
 The existing removal script does not yet support automatic legacy bus removal;
 do not add a bus package manually to its backup manifest.
 
+## Legacy Virtual Bus diagnostic report
+
+With the original wheel installation and normal peripherals still connected,
+run from elevated 64-bit PowerShell:
+
+```powershell
+.\scripts\Get-LegacyBusDiagnostics.ps1 |
+  Set-Content -LiteralPath "$HOME\DFGT-legacy-bus-report.json" -Encoding utf8
+```
+
+This report captures PnP relations, services, stacks, matching drivers,
+legacy service configuration and direct dependents, and HID class filters.
+Review errors and nonzero exit codes rather than treating them as evidence
+that dependencies are absent. It does not modify the system and does not
+authorize deletion. Do not publish unredacted device IDs or service paths.
+Automatic bus removal remains disabled pending physical review and a tested
+recovery procedure.
+
 ## Before migration
 
 - Confirm the device is exactly `VID_046D&PID_C29A`.
