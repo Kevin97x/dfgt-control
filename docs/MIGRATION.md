@@ -292,6 +292,25 @@ is not part of the redistributable package and must not be used on a
 personal machine. It does not activate COM, load vendor drivers,
 restore device bindings or implement production rollback.
 
+### Exact OEM recovery state planning
+
+Get-LegacyOemRecoveryPlan.ps1 -BackupDirectory <verified wheel snapshot>
+is read-only. It distinguishes exact original metadata, exact expected
+post-uninstall metadata, and conflict, separately for both hives.
+It compares data and types, not only counts; both scopes must be eligible
+before the hosted test implementation writes anything. The expected
+post-uninstall state removes OEMForceFeedback and changes only the
+two default pedal labels. Original vendor CLSID is required.
+The hosted-only recovery implementation restores that subtree and labels,
+does not delete keys or write shared COM registrations, and verifies
+the full models. CI exercises refusal on an unrelated binary change in
+the second hive before any first-hive writes, and idempotent recovery.
+It is not a production restore command. Environment flags are not proof
+of isolation; do not invoke the hosted helper locally. Changes are not
+transactional; concurrent changes or errors can leave partial state.
+Driver staging, root-device creation, filter bindings, ACLs and actual
+hardware remain separate validation requirements.
+
 ## Rollback
 
 Disconnect the wheel from USB and power before uninstalling. The uninstaller
