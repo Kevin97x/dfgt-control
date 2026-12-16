@@ -94,7 +94,21 @@ A successful check establishes consistency with the recorded manifest only. It i
 
 ## Rollback
 
-Uninstall only removes objects owned by the DFGT Control manifest:
+Disconnect the wheel from USB and power before uninstalling. The uninstaller
+checks the account, runtime manifest, hashes, extra files, COM server paths,
+autostart values and shortcut target before cleanup. If ownership is ambiguous
+or runtime evidence is damaged, stop and use a reviewed recovery procedure.
+The previous arbitrary .reg import option is deliberately disabled until a
+scoped registry restoration mechanism has been validated. Uninstall is not
+equivalent to restoring Logitech Gaming Software.
+
+Preview cleanup before execution:
+
+```powershell
+.\scripts\Uninstall-DfgtFfb.ps1 -WhatIf
+```
+
+After reviewing the result:
 
 ```powershell
 .\scripts\Uninstall-DfgtFfb.ps1 -Confirm:$false
