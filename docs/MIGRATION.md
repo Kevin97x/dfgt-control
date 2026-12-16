@@ -1,13 +1,13 @@
 # Migration from Logitech Gaming Software
 
 **STOP:** The historical install/removal examples below are not authorization
-for migration on the audited reference PC. Follow the isolated alpha gate
-first. The original Logitech installation remains untouched.
+for migration on the audited reference PC. Follow the in-place migration
+checkpoints below. No automatic removal is authorized.
 
 Migration changes kernel driver packages and should be treated as a reversible
 system operation.
 
-## Current release gate: isolated physical alpha first
+## Current release gate: in-place migration with verified recovery
 
 The reference PC has a native revision 1322 USB/HID parent-child pair.
 Both nodes currently use Logitech 5.9.129.0. USB has the WmHidLo lower
@@ -25,71 +25,64 @@ proof that a rebind will work or persist. Secure Boot is enabled and VBS
 is running, but HVCI is not running on the reference installation.
 The cause of absent HVCI has not been established.
 
-### Track A: clean Windows physical alpha (first)
+### Primary track: existing Windows installation
 
-1. Use a separate, explicitly disposable SSD in the same PC. Back up
-   important data independently, retain any BitLocker recovery keys
-   securely, and shut down before disconnecting existing storage.
-   Physically disconnect all normal system/data drives for the experiment.
-   Verify the target SSD identity and that its contents may be erased.
-   Use official Windows installation media. Do not clear the TPM,
-   disable Secure Boot, change storage controller mode, or bypass Windows
-   requirements. Do not erase any disk without explicit operator approval.
-2. Install a supported Windows 11 x64 build and trusted platform drivers.
-   Record the exact OS build, USB port, driver versions and security state.
-   Keep the wheel disconnected from USB and motor power initially.
-   Do not install legacy Logitech software. Keep the environment separate
-   from personal accounts, data and unnecessary software.
-3. Before any driver experiment, confirm Secure Boot and VBS are active
-   and Win32_DeviceGuard SecurityServicesRunning contains 2. If HVCI
-   cannot be enabled through the supported Windows Security UI, stop and
-   investigate incompatible drivers; do not weaken security to proceed.
-   Save a recoverable image of the clean test SSD if possible. Verify
-   the original system disk can still boot independently when testing ends.
-4. With wheel motor power disconnected, if USB-only enumeration is
-   supported by the device, inspect the present hardware and compatible
-   inbox drivers using the existing read-only diagnostics. If it does
-   not enumerate, stop for a separately approved controlled power-up.
-   Do not assume a clean host exposes C29A without native-mode switching.
-   If a compatibility PID, unexpected driver, filter, or ambiguous
-   device pair appears, stop; no automatic mode switch or forced binding.
-5. Confirm native Microsoft USB and game-controller HID bindings, parent
-   relation, no legacy wheel filters, and persistent security state.
-   Check axes, pedals and buttons without starting our broker. Record
-   the result, including reconnect/reboot behavior.
-6. Only after explicit approval and source/package verification, install
-   the reviewed alpha on the disposable system with the wheel disconnected.
-   Start with OEM behavior and all experimental force optimizations off.
-   Review agent/broker startup before applying motor power. Make separate
-   authorization checkpoints for powered calibration and low-force
-   tests. Keep the wheel clear of obstructions and keep power disconnect
-   accessible. Stop immediately for unexpected motion, abnormal sound,
-   heat, input loss, driver faults or lease/stop failures.
-7. Validate installed file ownership, COM registration in both bitnesses,
-   HVCI status, input, 900-degree range and bounded force effects.
-   Record actual timing and fail-safe behavior before increasing force
-   or testing games. Test uninstall and recover the test SSD as needed.
-   No physical pass or release is inferred from CI.
+The reference operator explicitly prefers migration of the existing
+installation, without reinstalling Windows. A clean SSD or VM is an
+optional additional compatibility test, not a prerequisite for this track.
+A supported installer must handle legacy installations as well as clean
+ones; universal compatibility cannot be guaranteed.
 
-### Track B: package-preserving legacy migration (separate)
+1. Before modifying drivers, establish an independently recoverable image
+   of the existing system (including boot partitions), accessible recovery
+   media and any BitLocker recovery key. Verify the backup and recovery
+   path. Existing driver/registry archives are supplemental, not an image.
+2. Identify the installed Logitech Gaming Software 5.10 uninstall entry
+   from the normal uninstall registry inventory. Do not query Win32_Product
+   or execute an unreviewed uninstall string. Inspect Windows Security's
+   incompatible driver list and current HVCI state. Distinguish the old
+   software and three legacy INF families from G HUB and unrelated devices.
+3. With the wheel disconnected from USB and motor power, use the reviewed
+   vendor uninstall path if available and separately approved. Reboot and
+   inventory the remaining packages, all device bindings (including
+   disconnected devices), service states and filters. Do not assume that
+   application uninstall removed all drivers. Preserve G HUB, mouse,
+   keyboard and unrelated packages.
+4. Evaluate remaining legacy packages individually by original INF,
+   provider, version, hash, and current device dependencies. OEM numbers
+   are machine-specific. Prefer supported PnP operations, no forced deletion,
+   no manual SYS deletion, no blanket vendor matching. The existing
+   removal gate stays enabled. Historical C294 and virtual children need
+   reviewed disposition; do not delete records merely to bypass the gate.
+   Stop if dependencies or ownership are uncertain. A device-specific
+   Microsoft binding is an alternative if safe, but might not remove
+   HVCI blockers or survive reconnect.
+5. Verify native Microsoft USB and game-controller HID bindings, parent
+   relation, removal of old active filters, input and reconnect/reboot
+   persistence. If a compatibility PID appears, stop for separate native
+   mode validation. Enable Memory Integrity through supported Windows
+   Security UI only after reviewing blockers and recovery readiness;
+   verify SecurityServicesRunning contains 2 after reboot. Never weaken
+   security to load an old driver. Secure Boot remains enabled.
+6. Only after explicit approval and package verification, install the
+   reviewed alpha with the wheel disconnected. Start with experimental
+   force optimizations off. Review agent/broker startup before applying
+   motor power. Separate approval checkpoints for powered calibration and
+   bounded low-force tests. Keep power disconnect accessible. Stop for
+   unexpected motion, abnormal sound, heat, input loss or stop failures.
+7. Validate both COM bitnesses, ownership, HVCI, input, 900-degree range,
+   bounded force, fail-safe timing and games. Validate rollback before
+   any release. A clean install or synthetic registry recovery does not
+   prove legacy migration or physical compatibility.
 
-A clean alpha pass does not prove that the existing Logitech stack can
-be migrated or restored. Validate the original stack and device-specific
-binding on an independently recoverable Windows test installation, using
-its own backups and trusted vendor media. Do not install blocked drivers
-or disable security to create a baseline. If the original stack cannot
-be reproduced under the test security policy, report that limitation.
-Recheck old filters and services, USB/HID topology after each approved
-change, persistence across unplug/reboot, and unrelated Logitech devices.
-Existing package-removal refusal gates remain in force. Do not delete
-historical C294 or virtual-device records to circumvent those gates.
-Only a validated end-to-end migration/rollback and separate operator
-approval can authorize reference-PC changes.
+No new production cleanup command is introduced here. Actual removal
+remains gated on recovery readiness, reviewed scope and operator approval.
+The existing scripts do not implement complete driver/device rollback.
 
 Official guidance:
-- https://support.microsoft.com/en-us/windows/deployment/install-upgrade/reinstall-windows-with-the-installation-media
-- https://support.microsoft.com/en-us/windows/security/encryption/find-your-bitlocker-recovery-key
-- https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-device-manager-to-uninstall-devices-and-driver-packages
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax
+- https://support.microsoft.com/en-us/windows/hardware/drivers/a-driver-can-t-load-on-this-device
 
 ## Read-only inventory
 
