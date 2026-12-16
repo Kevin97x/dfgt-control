@@ -113,6 +113,7 @@ $publicScripts = @(
     'LegacyBusDiagnostics.ps1',
     'Backup-LogitechLegacyStack.ps1',
     'Backup-LegacyDriverPackages.ps1',
+    'Test-LegacyPackageExport.ps1',
     'LegacyPackageExport.ps1',
     'Test-LegacyBackup.ps1',
     'Install-DfgtFfb.ps1',

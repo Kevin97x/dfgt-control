@@ -88,4 +88,73 @@ Assert-Throws { ConvertFrom-LegacyDriverStoreEnvelope -Lines @((New-Envelope '{}
 # not just synthetic fixtures. A hosted runner need not have Logitech drivers.
 $actual = @(Get-LegacyDriverStoreInventory)
 Assert-True (@($actual | Where-Object { $_.Driver -isnot [string] }).Count -eq 0) 'Live Windows PowerShell DISM inventory bridge'
+
+# Independent archive verification, with synthetic files only.
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('dfgt-archive-test-' + [guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    $plan = @(Get-LegacyPackageExportPlan -DriverStore @(New-Fixture))
+    $records = @(foreach ($package in $plan) {
+        $dir = Join-Path $temp $package.publishedName
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        foreach ($name in $package.requiredFiles) {
+            Set-Content -LiteralPath (Join-Path $dir $name) -Value "Synthetic fixture: $name"
+        }
+        $hash = (Get-FileHash -LiteralPath (Join-Path $dir $package.originalName)).Hash
+        [ordered]@{
+            originalName = $package.originalName
+            publishedName = $package.publishedName
+            version = $package.version
+            infSha256 = $hash
+            files = @(Get-LegacyExportFileEvidence -Directory $dir -Package $package -PublishedInfHash $hash)
+        }
+    })
+    $manifest = [ordered]@{
+        schemaVersion = 1; kind = 'legacy-package-export-only'
+        removalAuthorized = $false; restoreAuthorized = $false
+        computer = 'TEST-PC'; account = 'TEST-PC\test'; windowsBuild = '12345'
+        packages = $records
+    }
+    $manifestPath = Join-Path $temp 'package-export-manifest.json'
+    function Save-FixtureManifest {
+        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath
+    }
+    $verify = { Test-LegacyPackageArchive -Directory $temp -Computer 'TEST-PC' -Account 'TEST-PC\test' -WindowsBuild '12345' }
+    Save-FixtureManifest
+    $result = & $verify
+    Assert-True ($result.verified -and $result.packageCount -eq 3 -and $result.fileCount -eq 15) 'Verify complete archive'
+    Assert-True (-not $result.removalAuthorized -and -not $result.restoreAuthorized) 'Verification grants no authorization'
+    Assert-Throws { Test-LegacyPackageArchive -Directory $temp -Computer 'OTHER' -Account 'TEST-PC\test' -WindowsBuild '12345' } 'mismatch' 'Reject different computer'
+    Assert-Throws { Test-LegacyPackageArchive -Directory $temp -Computer 'TEST-PC' -Account 'OTHER' -WindowsBuild '12345' } 'mismatch' 'Reject different account'
+    Assert-Throws { Test-LegacyPackageArchive -Directory $temp -Computer 'TEST-PC' -Account 'TEST-PC\test' -WindowsBuild '99999' } 'mismatch' 'Reject different build'
+    $manifest.restoreAuthorized = $true
+    Save-FixtureManifest
+    Assert-Throws $verify 'authorization state' 'Reject authorized restore manifest'
+    $manifest.restoreAuthorized = $false
+    Save-FixtureManifest
+    $extra = Join-Path $temp 'extra.txt'
+    Set-Content -LiteralPath $extra -Value 'unexpected'
+    Assert-Throws $verify 'root entries' 'Reject extra archive root file'
+    Remove-Item -LiteralPath $extra
+    $target = Join-Path (Join-Path $temp $plan[0].publishedName) 'WmFilter.sys'
+    Set-Content -LiteralPath $target -Value 'changed'
+    Assert-Throws $verify 'file evidence mismatch' 'Reject changed kernel file'
+    Set-Content -LiteralPath $target -Value 'Synthetic fixture: WmFilter.sys'
+    $extra = Join-Path (Split-Path -Parent $target) 'extra.sys'
+    Set-Content -LiteralPath $extra -Value 'unexpected'
+    Assert-Throws $verify 'file count mismatch' 'Reject extra package file'
+    Remove-Item -LiteralPath $extra
+    $record = $records[0].files[0]
+    $oldPath = $record.relativePath
+    $record.relativePath = '..\outside.sys'
+    Save-FixtureManifest
+    Assert-Throws $verify 'file evidence mismatch' 'Reject out-of-scope manifest file path'
+    $record.relativePath = $oldPath
+    Save-FixtureManifest
+    Remove-Item -LiteralPath $target
+    Assert-Throws $verify 'required export file' 'Reject missing kernel file'
+}
+finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+}
 Write-Host "Legacy package export tests passed: $script:passed"
