@@ -54,7 +54,8 @@ Invoke-Checked cmake @(
     '--target',
     'DfgtDirectInputFfb',
     'DfgtFfbComSmoke',
-    'DfgtProtocolTests')
+    'DfgtProtocolTests',
+    'DfgtRawInputBaseline')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -138,7 +139,8 @@ Copy-Item -LiteralPath @(
 ) -Destination $stage
 Copy-Item -LiteralPath @(
     (Join-Path $root 'docs\MIGRATION.md'),
-    (Join-Path $root 'docs\ARCHITECTURE.md')
+    (Join-Path $root 'docs\ARCHITECTURE.md'),
+    (Join-Path $root 'docs\PERFORMANCE.md')
 ) -Destination (Join-Path $stage 'docs')
 
 $manifestFiles = Get-ChildItem -LiteralPath $stage -File -Recurse |

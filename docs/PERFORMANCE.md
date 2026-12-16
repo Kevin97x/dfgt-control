@@ -50,3 +50,31 @@ other devices. No hardware migration or main release is authorized by this plan.
 3. Replace polling and compare software distributions.
 4. Validate effect scheduling, overload and fail-safe behavior.
 5. Perform controlled physical comparison and report remaining limitations.
+
+## First physical input baseline (read-only)
+
+Build the standalone target from a trusted checkout:
+
+```powershell
+cmake -S ffb-driver -B ffb-driver/build-benchmark -A x64
+cmake --build ffb-driver/build-benchmark --config Release --target DfgtRawInputBaseline
+.\ffb-driver\build-benchmark\Release\DfgtRawInputBaseline.exe
+```
+
+With the original driver still installed, close games and other wheel test
+programs, keep the same USB port and normal power/security settings, and
+gently move the wheel left and right for the 20-second capture. Repeat three
+times using comparable movement. The tool registers a shared Raw Input
+subscription in its own process, filters a single native 046D:C29A generic
+desktop joystick/gamepad/multi-axis collection, and never opens a HID output
+handle or acquires DirectInput. No motor commands or persistent changes.
+If the collection is absent or ambiguous, or capture is invalid, stop and
+report the error; do not change drivers or security settings to get a result.
+
+The JSON reports application-visible Raw Input message intervals and report
+counts (including batching) and this diagnostic process's CPU time. It does
+not measure USB bus polling, DirectInput game latency, driver-wide CPU cost,
+or physical input/motor latency. Message intervals include Windows delivery
+and scheduling jitter; multiple reports may share one message. No device
+instance IDs or raw button/axis values are recorded. The self-test covers
+percentile calculations only; CI never runs physical capture.
