@@ -809,6 +809,41 @@ int RunClient(
             : E_INVALIDARG;
         const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
+        // A failed motor/stop operation may have partially reached the device.
+        // Do not allow this session to renew the lease or send another effect.
+        if (FAILED(result) && (forceActive || message.command == Command::Close)) {
+            HRESULT stopResult = S_OK;
+            HRESULT rangeResult = S_OK;
+            {
+                std::scoped_lock lock(state.mutex);
+                stopResult = state.device.StopAll();
+                state.ffbClientConnected = false;
+                ++state.failSafeCount;
+                if (!state.controlClientConnected)
+                    rangeResult = state.device.SetRange(900);
+                state.lastResult = FAILED(stopResult) ? stopResult :
+                    (FAILED(rangeResult) ? rangeResult : result);
+            }
+            std::wcout << L"{\"event\":\"command-failure-cleanup\",\"sequence\":"
+                << message.sequence << L",\"commandResult\":" << result
+                << L",\"stopResult\":" << stopResult
+                << L",\"rangeResult\":" << rangeResult << L"}\n" << std::flush;
+            // Deliver the original failure if possible, with a bounded pipe
+            // write and no further HID maintenance before disconnecting.
+            dfgt::ipc::Response response{};
+            response.sequence = message.sequence;
+            response.result = result;
+            const auto deadline = GetTickCount64() + kReadTimeoutMs;
+            dfgt::pipe::Operation operation;
+            const auto writeStatus = operation.Transfer(pipe, true, &response,
+                static_cast<DWORD>(sizeof(response)), [&]() noexcept -> DWORD {
+                    return GetTickCount64() >= deadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
+                });
+            if (diagnostics)
+                std::wcout << L"{\"event\":\"failure-response-status\",\"win32\":"
+                    << writeStatus << L"}\n" << std::flush;
+            return 0;
+        }
         // A slow HID operation must not silently renew an already expired
         // active lease. This cannot interrupt the HID call itself.
         if (previouslyActive && GetTickCount64() >= leaseDeadline) {
