@@ -18,6 +18,7 @@
 
 #include "../shared/BrokerProtocol.h"
 #include "../shared/DfgtReports.h"
+#include "../shared/StopSequence.h"
 #include "../shared/OverlappedPipe.h"
 #include "../shared/TimingSamples.h"
 #include "../shared/ConstantReportCache.h"
@@ -206,18 +207,10 @@ public:
 
     HRESULT StopAll() noexcept {
         if (handle_ == INVALID_HANDLE_VALUE) return S_OK;
-        const std::array reports{
-            dfgt::reports::StopAll(),
-            dfgt::reports::DisableAutoCenter(),
-            dfgt::reports::StopSlotOne(),
-            dfgt::reports::StopSlotTwo(),
-            dfgt::reports::StopSlotThree(),
-            dfgt::reports::StopSlotFour()};
-        HRESULT firstFailure = S_OK;
-        for (const auto& report : reports) {
-            const auto result = Send(report);
-            if (FAILED(result) && SUCCEEDED(firstFailure)) firstFailure = result;
-        }
+        const auto firstFailure = dfgt::safety::SendStopSequence(
+            [this](const dfgt::reports::OutputReport& report) noexcept {
+                return Send(report);
+            });
         baseConstant_ = 0;
         rangeLockState_ = 0;
         return firstFailure;
