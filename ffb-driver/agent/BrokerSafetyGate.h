@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "../shared/BrokerProtocol.h"
 
 namespace dfgt::agent {
 
@@ -34,6 +35,18 @@ public:
             return false;
         switchAttempted_ = true;
         return true;
+    }
+
+    // Only defer a confirmed refusal before output. A failed exchange or
+    // an actual HID busy error (sticky device fault) must block automation.
+    static bool ProfileDeferred(HRESULT result, bool connected,
+                                const dfgt::ipc::control::Response& response) noexcept {
+        using dfgt::ipc::control::DeviceState;
+        return connected && result == HRESULT_FROM_WIN32(ERROR_BUSY) &&
+            response.result == result && response.status.connected &&
+            (response.status.state == DeviceState::GameActive ||
+             response.status.state == DeviceState::ProfileActive ||
+             response.status.state == DeviceState::Ready);
     }
 
     void Block() noexcept { phase_ = Phase::Blocked; }

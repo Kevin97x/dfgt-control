@@ -449,3 +449,27 @@ runs at this resolution. The cycle reduction is directional evidence
 only. A single device pair cannot establish a latency or CPU guarantee.
 No powered response, production transport improvement or game behavior
 was measured. The scheduler remains opt-in in the timing DLL.
+
+## Mixed effect regression, 2026-12-17
+
+Local changes on 8a1e3d1, provider blob 94f26d026bdb4b4df244d13710fecbef506977ba
+and broker blob f6fa4e5ae3cadba9bd72af7e799f379aa234e65b. Same x64 Release
+toolchain as above. Ran `DfgtProviderSchedulerTests.exe --measure` three
+times with a private pipe, real broker command dispatch and an inert device.
+The capture precedes the additional fast-start and custom waveform cases. Fast start
+was disabled during measurement.
+
+| Pair | Baseline seconds | Idle wait seconds | Baseline cycles | Idle wait cycles | Baseline expiry ms | Idle wait expiry ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5.00878 | 5.00374 | 19847020 | 2704840 | 270.939 | 263.958 |
+| 2 | 5.01330 | 5.00957 | 19972420 | 2713960 | 270.878 | 263.976 |
+| 3 | 5.00069 | 5.01204 | 18541340 | 2519780 | 257.169 | 269.563 |
+
+Idle wait used 86.4% fewer aggregate process cycles across these matched
+windows. CPU time read 0 ms at the available resolution in all six runs.
+Each expiry test received two constants, three explicit stops and three
+heartbeats. These idle measurements do not quantify active mixing cost,
+HID throughput, torque, input latency or physical stop latency. Rebuilding
+conditions after an acknowledged zero can require up to three additional
+condition commands. Measure transient gaps under realistic workloads
+before considering production performance changes.

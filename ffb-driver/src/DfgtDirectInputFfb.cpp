@@ -3,7 +3,9 @@
 #include <dinputd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
@@ -14,6 +16,7 @@
 #include <numbers>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "../shared/BrokerProtocol.h"
@@ -365,7 +368,8 @@ struct EffectState {
     std::chrono::steady_clock::time_point startsAt{};
     std::chrono::steady_clock::time_point deadline{};
     bool hasDeadline{};
-    bool conditionStarted{};
+    std::uint64_t startOrder{};
+    DWORD iterations{1};
     bool playing{};
 };
 
@@ -473,7 +477,7 @@ public:
         fastStart_.Invalidate();
 #endif
         globalGain_ = gain;
-        return RenderEverythingLocked(std::chrono::steady_clock::now());
+        return RenderEverythingLocked();
     }
 
     HRESULT STDMETHODCALLTYPE SendForceFeedbackCommand(DWORD externalId, DWORD command) override {
@@ -494,7 +498,7 @@ public:
         case DISFFC_STOPALL:
             for (auto& [_, effect] : effects_) {
                 effect.playing = false;
-                effect.conditionStarted = false;
+                effect.hasDeadline = false;
             }
             paused_ = false;
             return StopOutputsLocked();
@@ -503,10 +507,10 @@ public:
             return StopOutputsLocked();
         case DISFFC_CONTINUE:
             paused_ = false;
-            return RenderEverythingLocked(std::chrono::steady_clock::now());
+            return RenderEverythingLocked();
         case DISFFC_SETACTUATORSON:
             actuatorsEnabled_ = true;
-            return RenderEverythingLocked(std::chrono::steady_clock::now());
+            return RenderEverythingLocked();
         case DISFFC_SETACTUATORSOFF:
             actuatorsEnabled_ = false;
             return StopOutputsLocked();
@@ -571,20 +575,24 @@ public:
             return DIERR_NOTDOWNLOADED;
         }
         auto& stored = effects_.at(*handle);
-        candidate.playing = stored.playing;
-        candidate.hasDeadline = stored.hasDeadline;
+        // A parameter update may race the timer after the old deadline.
+        // Consume expiry before replacing it, even when extending to infinity.
+        const bool wasPlaying = stored.playing;
+        candidate.playing = wasPlaying && (!stored.hasDeadline ||
+            std::chrono::steady_clock::now() < stored.deadline);
         candidate.startsAt = stored.startsAt;
-        candidate.deadline = stored.deadline;
-        candidate.conditionStarted = stored.conditionStarted;
-        stored = candidate;
+        candidate.startOrder = stored.startOrder;
+        candidate.iterations = stored.iterations;
+        if (candidate.playing) UpdateDeadline(candidate);
+        stored = std::move(candidate);
         if ((flags & DIEP_START) != 0) {
             stored.playing = true;
             ArmDeadline(stored, 1);
             NotifyEffectStarted();
-            return RenderEverythingLocked(std::chrono::steady_clock::now());
+            return RenderEverythingLocked();
         }
-        if (stored.playing) {
-            return RenderEverythingLocked(std::chrono::steady_clock::now());
+        if (wasPlaying) {
+            return RenderEverythingLocked();
         }
         return S_OK;
     }
@@ -600,7 +608,7 @@ public:
         const bool wasPlaying = found->second.playing;
         effects_.erase(found);
         return wasPlaying
-            ? RenderEverythingLocked(std::chrono::steady_clock::now())
+            ? RenderEverythingLocked()
             : S_OK;
     }
 
@@ -634,6 +642,9 @@ public:
             candidate.durationUs == 250000 && iterations == 1 && mode == 0;
         const bool fast = fastStart_.Consume(eligible);
 #endif
+        if (mode & DIES_SOLO) {
+            for (auto& [_, effect] : effects_) effect.playing = false;
+        }
         found->second.playing = true;
         ArmDeadline(found->second, iterations);
         NotifyEffectStarted();
@@ -651,7 +662,7 @@ public:
             return result;
         }
 #endif
-        return RenderEverythingLocked(std::chrono::steady_clock::now());
+        return RenderEverythingLocked();
     }
 
     HRESULT STDMETHODCALLTYPE StopEffect(DWORD externalId, DWORD handle) override {
@@ -668,8 +679,7 @@ public:
 #endif
         found->second.playing = false;
         found->second.hasDeadline = false;
-        found->second.conditionStarted = false;
-        const auto result = RenderEverythingLocked(std::chrono::steady_clock::now());
+        const auto result = RenderEverythingLocked();
 #ifdef DFGT_TIMING_LAB
         fastStart_.RecordStop(result == S_OK, effects_.size() == 1 &&
             lastRendered_ == 0 && lastPeriodicRendered_ == 0);
@@ -945,7 +955,7 @@ private:
         std::int64_t sum = 0;
         std::int64_t periodicSum = 0;
         for (auto& [_, effect] : effects_) {
-            if (!effect.playing) continue;
+            if (!effect.playing || (effect.hasDeadline && now >= effect.deadline)) continue;
             const auto value = EvaluateEffect(effect, now);
             if (effect.kind == EffectKind::Square ||
                 effect.kind == EffectKind::Sine ||
@@ -980,29 +990,61 @@ private:
         if (SUCCEEDED(result)) {
             lastRendered_ = rendered;
             lastPeriodicRendered_ = periodicRendered;
+            // IPC v2 Constant(0,0) acknowledges a full stop, including every
+            // condition slot. Only rebuild after success, with fresh deadlines.
+            if (!rendered && !periodicRendered) {
+                owners_ = {};
+                return RenderConditionsLocked();
+            }
         }
         return result;
     }
 
-    HRESULT RenderConditionsLocked(
-        std::chrono::steady_clock::time_point now) noexcept {
-        if (paused_ || !actuatorsEnabled_) return S_OK;
-        for (auto& [_, effect] : effects_) {
-            if (!effect.playing || now < effect.startsAt) continue;
-            dfgt::ipc::Command command{};
-            if (effect.kind == EffectKind::Spring) command = dfgt::ipc::Command::Spring;
-            else if (effect.kind == EffectKind::Damper) command = dfgt::ipc::Command::Damper;
-            else if (effect.kind == EffectKind::Inertia) {
-                // The original Windows Logitech provider and new-lg4ff map
-                // unsupported native inertia to the wheel's damper slot.
-                command = dfgt::ipc::Command::Damper;
-            }
-            else if (effect.kind == EffectKind::Friction) {
-                command = dfgt::ipc::Command::Friction;
-            } else {
+    // Slots 2, 3 and 4. Inertia uses the same native slot as damper.
+    using Owners = std::array<DWORD, 3>;
+    Owners ExpireAndSelectOwnersLocked(std::chrono::steady_clock::time_point now) noexcept {
+        Owners owners{};
+        for (auto& [handle, effect] : effects_) {
+            if (!effect.playing) continue;
+            if (effect.hasDeadline && now >= effect.deadline) {
+                effect.playing = false;
+                effect.hasDeadline = false;
                 continue;
             }
+            if (paused_ || !actuatorsEnabled_ || now < effect.startsAt) continue;
+            std::size_t slot;
+            switch (effect.kind) {
+            case EffectKind::Spring: slot = 0; break;
+            case EffectKind::Damper:
+            case EffectKind::Inertia: slot = 1; break;
+            case EffectKind::Friction: slot = 2; break;
+            default: continue;
+            }
+            // Actual scheduled start wins. Break clock ties by request order,
+            // never by unordered_map iteration or parameter update order.
+            auto& owner = owners[slot];
+            if (owner != kInvalidEffectHandle) {
+                const auto& prior = effects_.at(owner);
+                if (prior.startsAt > effect.startsAt ||
+                    (prior.startsAt == effect.startsAt && prior.startOrder > effect.startOrder))
+                    continue;
+            }
+            owner = handle;
+        }
+        return owners;
+    }
 
+    HRESULT RenderConditionsLocked() noexcept {
+        using dfgt::ipc::Command;
+        constexpr Command commands[]{Command::Spring, Command::Damper, Command::Friction};
+        const auto desired = ExpireAndSelectOwnersLocked(std::chrono::steady_clock::now());
+        for (std::size_t slot = 0; slot < desired.size(); ++slot) {
+            if (desired[slot] == kInvalidEffectHandle) continue;
+            const auto& effect = effects_.at(desired[slot]);
+            // Earlier synchronous slot writes may have consumed this lifetime.
+            if (effect.hasDeadline && std::chrono::steady_clock::now() >= effect.deadline)
+                continue;
+            const auto command = commands[slot];
             const auto scaleSigned = [&](LONG value) {
                 return static_cast<LONG>(std::clamp<std::int64_t>(
                     static_cast<std::int64_t>(value) *
@@ -1028,39 +1070,44 @@ private:
                 scaleUnsigned(effect.condition.dwNegativeSaturation),
                 scaleUnsigned(effect.condition.dwPositiveSaturation));
             if (FAILED(result)) return result;
-            effect.conditionStarted = true;
+            owners_[slot] = desired[slot];
         }
         return S_OK;
     }
 
     HRESULT StopOutputsLocked() noexcept {
         const auto result = transport_.StopAll();
+        owners_ = {};
         lastRendered_ = 0;
         lastPeriodicRendered_ = 0;
         return result;
     }
 
-    HRESULT RenderEverythingLocked(
-        std::chrono::steady_clock::time_point now) noexcept {
+    HRESULT RenderEverythingLocked() noexcept {
         const auto stopResult = StopOutputsLocked();
         if (FAILED(stopResult)) return stopResult;
-        for (auto& [_, effect] : effects_) effect.conditionStarted = false;
-        const auto softwareResult = RenderAllLocked(now);
+        const auto softwareResult = RenderAllLocked(std::chrono::steady_clock::now());
         if (FAILED(softwareResult)) return softwareResult;
-        return RenderConditionsLocked(now);
+        return RenderConditionsLocked();
     }
 
-    static void ArmDeadline(EffectState& effect, DWORD iterations) noexcept {
+    void ArmDeadline(EffectState& effect, DWORD iterations) noexcept {
         effect.startsAt = std::chrono::steady_clock::now() +
             std::chrono::microseconds(effect.startDelayUs);
-        effect.conditionStarted = false;
-        effect.hasDeadline = effect.durationUs != INFINITE;
+        effect.startOrder = ++startOrder_;
+        effect.iterations = iterations;
+        UpdateDeadline(effect);
+    }
+
+    static void UpdateDeadline(EffectState& effect) noexcept {
+        effect.hasDeadline = effect.durationUs != INFINITE &&
+            (effect.iterations != INFINITE || effect.durationUs == 0);
         if (!effect.hasDeadline) return;
         // Clamp before converting microseconds to the finer steady-clock ticks.
         using Clock = std::chrono::steady_clock;
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
             Clock::time_point::max() - effect.startsAt).count();
-        const auto totalUs = static_cast<std::uint64_t>(effect.durationUs) * iterations;
+        const auto totalUs = static_cast<std::uint64_t>(effect.durationUs) * effect.iterations;
         effect.deadline = totalUs > static_cast<std::uint64_t>(remaining)
             ? Clock::time_point::max()
             : effect.startsAt + std::chrono::microseconds(static_cast<std::int64_t>(totalUs));
@@ -1105,28 +1152,7 @@ private:
                 std::scoped_lock lock(stateMutex_);
                 if (FAILED(transport_.Failure())) continue;
                 const auto now = std::chrono::steady_clock::now();
-                bool rerenderConditions = false;
-                for (auto& [_, effect] : effects_) {
-                    if (!effect.playing) continue;
-                    if (effect.hasDeadline && now >= effect.deadline) {
-                        rerenderConditions = rerenderConditions ||
-                            effect.kind == EffectKind::Spring ||
-                            effect.kind == EffectKind::Damper ||
-                            effect.kind == EffectKind::Inertia ||
-                            effect.kind == EffectKind::Friction;
-                        effect.playing = false;
-                        effect.hasDeadline = false;
-                        effect.conditionStarted = false;
-                    } else if (!effect.conditionStarted &&
-                               now >= effect.startsAt &&
-                               (effect.kind == EffectKind::Spring ||
-                                effect.kind == EffectKind::Damper ||
-                                effect.kind == EffectKind::Inertia ||
-                                effect.kind == EffectKind::Friction)) {
-                        rerenderConditions = true;
-                    }
-                }
-                if (rerenderConditions) RenderEverythingLocked(now);
+                if (ExpireAndSelectOwnersLocked(now) != owners_) RenderEverythingLocked();
                 else RenderAllLocked(now);
             }
         }
@@ -1138,6 +1164,8 @@ private:
     std::unordered_map<DWORD, EffectState> effects_;
     DWORD externalId_{};
     bool initialized_{};
+    Owners owners_{};
+    std::uint64_t startOrder_{};
     DWORD nextHandle_{kFirstEffectHandle};
     DWORD globalGain_{10000};
     bool actuatorsEnabled_{true};

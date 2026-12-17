@@ -1,4 +1,5 @@
 #include "ControlClient.h"
+#include "BrokerSafetyGate.h"
 #include "../shared/HidIoSafety.h"
 
 namespace dfgt::agent {
@@ -87,7 +88,9 @@ HRESULT ControlClient::ApplyProfile(
     request.command =
         dfgt::ipc::control::Command::ApplyProfile;
     request.profile = profile;
-    return Exchange(request, response);
+    const auto result = Exchange(request, response);
+    if (BrokerSafetyGate::ProfileDeferred(result, Connected(), response)) return S_FALSE;
+    return result;
 }
 
 HRESULT ControlClient::EmergencyStop() noexcept {

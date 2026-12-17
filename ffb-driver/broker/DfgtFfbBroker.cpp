@@ -378,6 +378,8 @@ public:
         return S_OK;
     }
 
+    bool RangeForceActive() const noexcept { return rangeLockState_ != 0; }
+
     [[nodiscard]] bool IsOpen() const noexcept {
         return handle_ != INVALID_HANDLE_VALUE;
     }
@@ -504,6 +506,10 @@ struct BrokerState final {
     std::mutex mutex;
     HidDevice device;
     bool ffbClientConnected{false};
+    // Only the FFB session writes forceActive, under mutex. The control
+    // thread reads it under the same lock before changing device gains.
+    bool forceActive{};
+    bool sessionRevoked{};
     bool controlClientConnected{false};
     bool parked{false};
     bool nativeSwitchAttempted{false};
@@ -530,6 +536,8 @@ CleanupResults<State> CleanupSessionLocked(State& state, HRESULT original = S_OK
     CleanupResults<State> cleanup;
     cleanup.stop = state.device.StopAll();
     state.ffbClientConnected = false;
+    state.forceActive = false;
+    state.sessionRevoked = false;
     ++state.failSafeCount;
     if (!state.controlClientConnected && state.device.IsOpen())
         cleanup.range = state.device.SetRange(900);
@@ -551,9 +559,12 @@ DWORD CheckClientSafety(State& state, bool forceActive,
         // can issue a range-lock force report.
         if (FAILED(state.faultLatch))
             return forceActive ? ERROR_OPERATION_ABORTED : ERROR_SUCCESS;
+        if (state.sessionRevoked) return ERROR_OPERATION_ABORTED;
         if (forceActive && GetTickCount64() >= leaseDeadline)
             return ERROR_TIMEOUT;
-        const auto result = state.device.PollRangeLock();
+        // A connected pipe alone is not an open game session. In particular
+        // a Close response must never re-engage boundary force after StopAll.
+        const auto result = state.device.PollRangeLock(state.ffbClientConnected);
         if (FAILED(result)) {
             state.lastResult = result;
             LatchFailureLocked(state, result);
@@ -583,7 +594,6 @@ HRESULT ProcessMessage(
     const dfgt::ipc::Message& message,
     State& state,
     bool& opened,
-    bool& forceActive,
     bool suppressForceWrites) {
     using dfgt::ipc::Command;
     if (message.magic != dfgt::ipc::Magic ||
@@ -598,6 +608,9 @@ HRESULT ProcessMessage(
     if (FAILED(state.faultLatch) &&
         message.command != Command::StopAll && message.command != Command::Close)
         return state.faultLatch;
+    if (state.sessionRevoked && message.command != Command::StopAll &&
+        message.command != Command::Close) return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+    auto& forceActive = state.forceActive;
     switch (message.command) {
     case Command::Open: {
         // A second Open must not clear an already active force lease.
@@ -706,6 +719,7 @@ HRESULT ProcessMessage(
         opened = false;
         {
             state.ffbClientConnected = false;
+            state.sessionRevoked = false;
             auto result = state.device.StopAll();
             if (!state.controlClientConnected && state.device.IsOpen()) {
                 const auto rangeResult = state.device.SetRange(900);
@@ -878,7 +892,7 @@ int RunClient(
         }
     }
     bool opened = false;
-    bool forceActive = false;
+    const auto& forceActive = state.forceActive;
     std::uint64_t messageCount = 0;
     std::uint64_t constantCount = 0;
     std::uint64_t nonzeroConstantCount = 0;
@@ -892,6 +906,7 @@ int RunClient(
             pipe, message, forceActive, leaseDeadline, state);
         if (readStatus != ERROR_SUCCESS) {
             const auto cleanupStart = GetTickCount64();
+            const bool wasActive = forceActive;
             HRESULT result = S_OK;
             HRESULT rangeResult = S_OK;
             {
@@ -904,7 +919,7 @@ int RunClient(
                 << L"{\"event\":\"client-disconnect-stop-all\",\"reason\":"
                 << readStatus << L",\"tickMs\":" << GetTickCount64()
                 << L",\"cleanupStartTickMs\":" << cleanupStart
-                << L",\"forceWasActive\":" << (forceActive ? L"true" : L"false")
+                << L",\"forceWasActive\":" << (wasActive ? L"true" : L"false")
                 << L",\"result\":" << result
                 << L",\"rangeResult\":" << rangeResult << L"}\n"
                 << std::flush;
@@ -926,7 +941,7 @@ int RunClient(
              message.auxiliary == 0 &&
              (message.value == 0 || message.value == 500));
         const auto result = allowed
-            ? ProcessMessage(message, state, opened, forceActive, suppressForceWrites)
+            ? ProcessMessage(message, state, opened, suppressForceWrites)
             : E_INVALIDARG;
         const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
@@ -1152,6 +1167,10 @@ HRESULT ProcessControlRequest(
         break;
     case Command::ApplyProfile:
         if (state.parked) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        // Never acknowledge new gains while earlier reports remain in use.
+        // Busy is a pre-write refusal. Do not retry an uncertain HID failure.
+        if (state.forceActive || state.sessionRevoked || state.device.RangeForceActive())
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
         result = state.device.ApplyProfile(request.profile);
         // Invalid profiles and absent hardware are normal request errors.
         if (FAILED(result) && result != E_INVALIDARG && state.device.IsOpen()) {
@@ -1166,6 +1185,9 @@ HRESULT ProcessControlRequest(
         ++state.failSafeCount;
         break;
     case Command::DetachDevice:
+        // A successful stop invalidates the client's cached slot ownership.
+        // Require a fresh session before accepting further force commands.
+        if (state.ffbClientConnected) state.sessionRevoked = true;
         result = state.device.StopAll();
         LatchFailureLocked(state, result);
         if (SUCCEEDED(result) && state.device.IsOpen()) {

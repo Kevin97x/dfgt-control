@@ -2,6 +2,9 @@
 #define DFGT_TIMING_LAB
 #define DFGT_PROVIDER_TEST
 #include "../src/DfgtDirectInputFfb.cpp"
+#define wmain DfgtBrokerUnusedEntryPoint
+#include "../broker/DfgtFfbBroker.cpp"
+#undef wmain
 #include <chrono>
 #include <iostream>
 
@@ -19,13 +22,58 @@ void Check(bool ok, const char* what) {
 }
 
 wchar_t kBrokerPipe[128]{};
-struct Endpoint {
+struct InertDevice {
+    std::atomic<LONG> value{}, periodic{}, spring{}, damper{}, friction{}, saturation{};
+    std::atomic<unsigned> damperWrites{}, springs{};
+    bool open{};
+    bool IsOpen() const { return open; }
+    HRESULT Open(const wchar_t*) { open = true; return S_OK; }
+    HRESULT SetRange(LONG) { return S_OK; }
+    HRESULT Constant(LONG v, LONG aux) {
+        value = v;
+        periodic = aux;
+        return S_OK;
+    }
+    HRESULT StopAll() {
+        value = periodic = spring = damper = friction = 0;
+        return S_OK;
+    }
+    HRESULT Spring(LONG, LONG positive, LONG, LONG, LONG, LONG clip) {
+        spring = positive;
+        saturation = clip;
+        ++springs;
+        return S_OK;
+    }
+    HRESULT Damper(LONG, LONG positive, LONG, LONG) {
+        damper = positive;
+        ++damperWrites;
+        return S_OK;
+    }
+    HRESULT Friction(LONG, LONG positive, LONG, LONG) {
+        friction = positive;
+        return S_OK;
+    }
+};
+
+struct Endpoint : InertDevice {
+    // Only the private server thread invokes the real command dispatcher.
+    struct State {
+        std::mutex mutex;
+        InertDevice& device;
+        bool ffbClientConnected{}, controlClientConnected{}, parked{};
+        bool forceActive{}, sessionRevoked{};
+        HRESULT lastResult{S_OK}, faultLatch{S_OK};
+        explicit State(InertDevice& target) : device(target) {}
+    };
+
     HANDLE pipe = CreateNamedPipeW(kBrokerPipe,
         PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
         1, 4096, 4096, 0, nullptr);
-    std::atomic<LONG> value{}, periodic{};
-    std::atomic<unsigned> constants{}, stops{}, springs{}, beats{}, closes{};
+    std::atomic<unsigned> constants{}, stops{}, beats{}, closes{};
+    std::atomic<bool> leased{};
+    std::atomic<unsigned> zeroes{};
+    std::atomic<DWORD> zeroDelayMs{};
     std::atomic<Command> fail{};
     std::atomic<bool> failClose{};
     std::thread server;
@@ -40,6 +88,8 @@ struct Endpoint {
         server = std::thread([this] {
             Check(ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED,
                 "connect");
+            State state(*this);
+            bool opened{};
             DWORD bytes{};
             Message m{};
             unsigned sequence = 0;
@@ -47,22 +97,23 @@ struct Endpoint {
                 Check(bytes == sizeof(m) && m.sequence == ++sequence, "message sequence");
                 Response reply{};
                 reply.sequence = m.sequence;
+                reply.result = ProcessMessage(m, state, opened, false);
+                leased = state.forceActive;
+                // Inject a failed acknowledgement after dispatch, when the
+                // provider cannot assume that the write had no effect.
                 if (m.command == fail) reply.result = E_ACCESSDENIED;
-                switch (m.command) {
-                case Command::Constant:
-                    value = m.value;
-                    periodic = m.auxiliary;
+                if (m.command == Command::Constant) {
+                    if (!m.value && !m.auxiliary) {
+                        ++zeroes;
+                        if (const auto delay = zeroDelayMs.load()) Sleep(delay);
+                    }
                     ++constants;
-                    break;
-                case Command::Spring: ++springs; break;
-                case Command::StopAll: value = periodic = 0; ++stops; break;
-                case Command::Heartbeat: ++beats; break;
-                case Command::Close:
+                }
+                if (m.command == Command::StopAll) ++stops;
+                if (m.command == Command::Heartbeat) ++beats;
+                if (m.command == Command::Close) {
                     ++closes;
                     if (failClose) reply.result = E_FAIL;
-                    break;
-                case Command::Open: break;
-                default: Check(false, "unexpected command");
                 }
                 Check(WriteFile(pipe, &reply, sizeof(reply), &bytes, nullptr) &&
                     bytes == sizeof(reply), "reply");
@@ -204,6 +255,182 @@ void StateChanges() {
     Check(s.End() == S_OK, "end");
 }
 
+DWORD Condition(Session& s, DWORD id, LONG strength, DWORD duration = INFINITE,
+                DWORD delay = 0, DWORD handle = 0, DWORD flags = DIEP_START,
+                DWORD gain = 10000) {
+    DICONDITION parameters{};
+    parameters.lPositiveCoefficient = strength;
+    parameters.lNegativeCoefficient = -strength;
+    parameters.dwPositiveSaturation = parameters.dwNegativeSaturation = 10000;
+    auto e = s.e;
+    e.dwDuration = duration;
+    e.dwStartDelay = delay;
+    e.dwGain = gain;
+    e.lpvTypeSpecificParams = &parameters;
+    e.cbTypeSpecificParams = sizeof(parameters);
+    Check(s.driver.DownloadEffect(1, id, &handle, &e, flags) == S_OK, "condition");
+    return handle;
+}
+
+void MixedEffects() {
+    Session s;
+    auto& p = s.endpoint;
+    auto& d = s.driver;
+    const auto spring = Condition(s, 7, 4000);
+    Condition(s, 8, 3000);
+    Condition(s, 10, 2000);
+    Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.value == 500, "mixed start");
+    Await([&] { return p.constants >= 2; }, "software expiry");
+    DWORD status{};
+    // Status takes the provider state lock, so the entire render has finished.
+    Check(d.GetEffectStatus(1, spring, &status) == S_OK && status == DIEGES_PLAYING &&
+        p.leased && p.value == 0 && p.spring == 4000 && p.damper == 3000 && p.friction == 2000,
+        "zero constant must not strand logical conditions");
+    const auto beats = p.beats.load();
+    Await([&] { return p.beats >= beats + 2; }, "continued condition lease");
+    Check(d.SetGain(1, 5000) == S_OK && p.spring == 2000 && p.damper == 1500 &&
+        p.friction == 1000, "combined gain");
+    Condition(s, 7, 6000, INFINITE, 0, spring, 0, 5000);
+    Check(p.spring == 1500 && p.saturation == 2500, "per-effect gain");
+    s.CommandOk(DISFFC_PAUSE);
+    Check(!p.spring && !p.damper && !p.friction, "paused slots");
+    s.CommandOk(DISFFC_CONTINUE);
+    Check(p.spring == 1500 && p.damper == 1500 && p.friction == 1000, "resume");
+    Check(d.StartEffect(1, s.handle, DIES_SOLO, 1) == S_OK &&
+        !p.spring && !p.damper && !p.friction &&
+        d.GetEffectStatus(1, spring, &status) == S_OK && !status, "solo");
+    Check(s.End() == S_OK, "mixed cleanup");
+}
+
+void Ownership() {
+    Session s;
+    auto& p = s.endpoint;
+    auto& d = s.driver;
+    const auto old = Condition(s, 8, 2000);
+    const auto recent = Condition(s, 9, 6000);
+    Check(p.damper == 6000 && p.damperWrites == 2, "one shared slot owner");
+    Condition(s, 8, 3000, INFINITE, 0, old, 0);
+    Check(p.damper == 6000 && p.damperWrites == 3, "update preserves priority");
+    Check(d.DestroyEffect(1, recent) == S_OK && p.damper == 3000, "fallback owner");
+    Condition(s, 9, 4000, 200000, 50000);
+    Await([&] { return p.damper == 4000; }, "delayed takeover");
+    Await([&] { return p.damper == 3000; }, "natural fallback");
+    Check(d.StopEffect(1, old) == S_OK && !p.damper, "last owner stopped");
+    Check(s.End() == S_OK, "ownership cleanup");
+}
+
+void PeriodicAndDeadlines() {
+    Session s;
+    auto& p = s.endpoint;
+    auto& d = s.driver;
+    const auto h = Condition(s, 7, 5000);
+    DIPERIODIC square{400, 0, 0, 10000000};
+    DWORD periodic{};
+    s.e.dwDuration = 150000;
+    s.e.lpvTypeSpecificParams = &square;
+    s.e.cbTypeSpecificParams = sizeof(square);
+    Check(d.DownloadEffect(1, 2, &periodic, &s.e, DIEP_START) == S_OK &&
+        p.periodic == 400 && p.spring == 5000, "periodic overlap");
+    Await([&] { return p.constants >= 2; }, "periodic expiry");
+    DWORD status{};
+    Check(d.GetEffectStatus(1, periodic, &status) == S_OK && !status &&
+        p.spring == 5000 && p.leased, "periodic zero restores spring");
+    Check(d.SetGain(1, 0) == S_OK && !p.spring && !p.saturation, "zero gain");
+    Check(d.SetGain(1, 10000) == S_OK && p.spring == 5000, "gain restored");
+
+    // Shorten the original lifetime without restarting or reviving it.
+    Condition(s, 7, 5000, 1, 0, h, 0);
+    Check(d.GetEffectStatus(1, h, &status) == S_OK && !status && !p.spring &&
+        !p.leased, "shorter lifetime");
+    Condition(s, 7, 5000, INFINITE, 0, h, 0);
+    Check(!p.spring, "no implicit restart");
+    Condition(s, 7, 3000, 0, 0, h, 0);
+    Check(d.StartEffect(1, h, 0, INFINITE) == S_OK && !p.spring &&
+        d.GetEffectStatus(1, h, &status) == S_OK && !status, "zero duration");
+    Check(s.End() == S_OK, "periodic cleanup");
+}
+
+void SuppressedConditions() {
+    Session s;
+    auto& p = s.endpoint;
+    s.CommandOk(DISFFC_SETACTUATORSOFF);
+    Condition(s, 10, 1000, INFINITE, 10000);
+    const auto stops = p.stops.load();
+    Sleep(100);
+    Check(p.stops == stops && !p.friction && !p.leased, "no repeated stop while disabled");
+    s.CommandOk(DISFFC_SETACTUATORSON);
+    Check(p.friction == 1000 && p.leased, "delayed condition on enable");
+    s.CommandOk(DISFFC_RESET);
+    Check(!p.friction && !p.leased && s.End() == S_OK, "condition reset");
+}
+
+void ConditionFailures() {
+    {
+        Session zero;
+        Condition(zero, 7, 5000);
+        Check(zero.driver.StartEffect(1, zero.handle, 0, 1) == S_OK, "zero failure start");
+        zero.endpoint.fail = Command::Constant;
+        Await([&] { return zero.endpoint.constants == 2; }, "zero failure");
+        Check(zero.End() == E_ACCESSDENIED && zero.endpoint.springs == 2 &&
+            !zero.endpoint.spring, "no restore on failed zero");
+    }
+    Session s;
+    auto& p = s.endpoint;
+    const auto h = Condition(s, 7, 4000);
+    Check(s.driver.StartEffect(1, s.handle, 0, 1) == S_OK, "mixed failure start");
+    p.fail = Command::Spring;
+    const auto stops = p.stops.load();
+    Await([&] { return p.stops > stops; }, "failed restore cleanup");
+    DWORD status{};
+    Check(s.driver.GetEffectStatus(1, h, &status) == E_ACCESSDENIED &&
+        !p.spring && p.springs == 3 && s.End() == E_ACCESSDENIED, "restore fault");
+}
+
+void RepeatedZeroes() {
+    Session s;
+    auto& p = s.endpoint;
+    auto& d = s.driver;
+    Condition(s, 7, 4000);
+    LONG samples[]{500, 0, -500, 0};
+    DICUSTOMFORCE custom{1, 60000, 4, samples};
+    auto e = s.e;
+    e.dwDuration = INFINITE;
+    e.lpvTypeSpecificParams = &custom;
+    e.cbTypeSpecificParams = sizeof(custom);
+    DWORD handle{};
+    p.zeroDelayMs = 12;
+    Check(d.DownloadEffect(1, kCustomForceEffectId, &handle, &e, DIEP_START) == S_OK,
+        "custom waveform");
+    // The timer owns the state lock during the delayed response. A competing
+    // gain change must serialize and all later restores must use the new gain.
+    Await([&] { return p.zeroes >= 1; }, "first zero");
+    Check(d.SetGain(1, 5000) == S_OK, "gain during zero");
+    Await([&] { return p.zeroes >= 5; }, "repeated zeroes");
+    Check(d.StopEffect(1, handle) == S_OK && p.spring == 2000 && p.leased &&
+        !p.value && p.springs == p.zeroes + 4, "one restore per acknowledged zero");
+    // Initial spring, waveform start, gain change and waveform stop each
+    // render once in addition to the natural zero transitions above.
+    Check(s.End() == S_OK && !p.spring, "waveform cleanup");
+}
+
+void FastStartIsolation() {
+    Check(SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", L"1") != 0, "enable lab gate");
+    Session s;
+    auto& p = s.endpoint;
+    auto& d = s.driver;
+    Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.stops == 2, "first start guarded");
+    Check(d.StopEffect(1, s.handle) == S_OK && p.stops == 3, "explicit stop retained");
+    Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.stops == 3 &&
+        p.value == 500, "one acknowledged fast start");
+    Check(d.StopEffect(1, s.handle) == S_OK, "second stop");
+    Condition(s, 7, 3000);
+    const auto stops = p.stops.load();
+    Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.stops == stops + 1 &&
+        p.spring == 3000 && p.value == 500, "mixed effects never take shortcut");
+    Check(s.End() == S_OK, "fast cleanup");
+    Check(SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", L"0") != 0, "reset lab gate");
+}
+
 void LongDeadline() {
     Session s;
     s.e.dwDuration = INFINITE - 1;
@@ -271,6 +498,13 @@ int main(int argc, char** argv) {
         std::cout << "idleScheduler=" << (option[0] == L'1') << " ";
         Expiry(measure);
         StateChanges();
+        MixedEffects();
+        Ownership();
+        PeriodicAndDeadlines();
+        SuppressedConditions();
+        ConditionFailures();
+        RepeatedZeroes();
+        FastStartIsolation();
         LongDeadline();
         Failures();
         Check(DllCanUnloadNow() == S_OK, "unload");

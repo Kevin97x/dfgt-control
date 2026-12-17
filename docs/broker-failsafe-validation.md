@@ -194,3 +194,39 @@ LegacyPackageExport stopped at the live DISM inventory with insufficient
 privileges even outside the sandbox. LegacyRegistryScope and
 LegacyRegistryRehearsal write scratch keys and were left for hosted CI.
 No local installer, full release packaging or powered validation.
+
+## Mixed effect ownership and session transitions (2026-12-17)
+
+Base 8a1e3d1. A private endpoint first reproduced the original failure
+with an infinite spring still playing after a finite constant reached
+zero, no replacement spring and no subsequent heartbeat. The expanded
+test failed before the provider fix. The final regression uses actual
+provider calls, a private message pipe and the real broker ProcessMessage
+dispatcher with an inert device. Separate broker tests exercise RunClient,
+including disconnect and unread queued messages after a failed condition.
+
+- Verified spring, damper and friction together after constant expiry,
+  restored lease and heartbeats, periodic expiry, zero and combined gain,
+  shared damper/inertia ownership, parameter update priority, delayed
+  takeover, expiry fallback, destruction and solo playback.
+- Repeated custom waveform transitions through zero with a requested
+  12 ms acknowledgement delay, a competing gain update and at least five
+  zero crossings per mode. Verified one spring restoration per acknowledged
+  zero plus the expected explicit renders, continued lease and final cleanup.
+- Checked shortened lifetime, zero duration with infinite iterations,
+  pause/continue, disabled delayed output, reset and explicit cleanup.
+  A failed zero acknowledgement must not restore conditions. A failed
+  restore triggers cleanup and retains the original error.
+- Checked lease timeout after restoration, busy profile deferral, actual
+  profile write failure, detach revocation, idle range maintenance and
+  blocked commands after failed condition I/O.
+- Exercised the opt-in lab fast start after one acknowledged stop and
+  verified mixed playback retains the full stop. No production shortcut.
+
+Repeated the Release command sequence above on Windows 11 build 26300,
+MSVC 19.44.35230, Windows SDK 10.0.26100.0 and CMake 4.4.4. All 12 CTest
+targets passed three times on x64 and x86. Both provider DLLs passed COM
+activation and unload on each architecture. No device arguments, physical
+HID operations, installed runtime changes or registry tests. The command
+test does not exercise USB, real foreground switching or physical timing.
+See PERFORMANCE.md for the separate idle captures. CI pending.

@@ -104,6 +104,18 @@ of the DirectInput client triggers `StopAll`. See
 Physical effect tests are never run automatically. They require a person at the
 wheel and explicit execution.
 
+### Mixed effects and profiles in this development branch
+
+A spring, damper or friction effect can remain active when a constant
+or periodic effect ends. Damper and inertia share one hardware slot.
+The most recently started eligible effect takes priority until it stops
+or expires. A profile change can remain pending while force or the
+steering boundary is active. The tray agent rechecks the foreground
+application before applying a deferred profile. Exiting the agent
+detaches the device and invalidates the current game session. Close
+the game first. See [effect ownership](docs/ARCHITECTURE.md#effect-ownership)
+for details and limitations.
+
 ## Project status
 
 The upstream project reports validation on a physical DFGT with:

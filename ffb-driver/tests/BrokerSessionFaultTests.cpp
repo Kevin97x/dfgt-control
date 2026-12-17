@@ -12,6 +12,11 @@ using dfgt::ipc::Response;
 
 struct FakeDevice {
     bool open{};
+    bool boundary{};
+    bool RangeForceActive() const noexcept { return boundary; }
+    unsigned conditions{};
+    HRESULT conditionResult{S_OK};
+    HRESULT profileResult{S_OK};
     unsigned constantCalls{};
     unsigned stopCalls{};
     unsigned rangeCalls{};
@@ -43,7 +48,7 @@ struct FakeDevice {
     }
     HRESULT ApplyProfile(const dfgt::ipc::control::Profile&) noexcept {
         ++profileCalls;
-        return S_OK;
+        return profileResult;
     }
     HRESULT Close() noexcept { ++closeCalls; open = false; return S_OK; }
     dfgt::ipc::control::Status Status() const noexcept {
@@ -65,13 +70,16 @@ struct FakeDevice {
     }
     HRESULT Spring(std::int32_t, std::int32_t, std::int32_t,
                    std::int32_t, std::int32_t, std::int32_t) noexcept {
-        return E_NOTIMPL;
+        ++conditions;
+        return conditionResult;
     }
     HRESULT Damper(std::int32_t, std::int32_t, std::int32_t, std::int32_t) noexcept {
-        return E_NOTIMPL;
+        ++conditions;
+        return conditionResult;
     }
     HRESULT Friction(std::int32_t, std::int32_t, std::int32_t, std::int32_t) noexcept {
-        return E_NOTIMPL;
+        ++conditions;
+        return conditionResult;
     }
 };
 
@@ -79,6 +87,8 @@ struct FakeState {
     std::mutex mutex;
     FakeDevice device;
     bool ffbClientConnected{};
+    bool forceActive{};
+    bool sessionRevoked{};
     bool controlClientConnected{};
     bool parked{};
     bool nativeSwitchAttempted{};
@@ -263,10 +273,10 @@ bool Run(unsigned scenario) {
 bool RunLatchChecks(bool emergency) {
     FakeState state;
     bool opened = false;
-    bool active = false;
-    if (ProcessMessage(MakeMessage(Command::Open), state, opened, active, false) != S_OK
+    auto& active = state.forceActive;
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false) != S_OK
         || !opened) return false;
-    if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, active, false)
+    if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, false)
         != S_OK || !active) return false;
 
     using Control = dfgt::ipc::control::Command;
@@ -278,7 +288,7 @@ bool RunLatchChecks(bool emergency) {
         expected = HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
     } else {
         state.device.constantResult = E_FAIL;
-        if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, active, false)
+        if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, false)
             != expected) return false;
     }
     if (state.faultLatch != expected) return false;
@@ -300,7 +310,7 @@ bool RunLatchChecks(bool emergency) {
     for (const auto command : {Command::Open, Command::Constant, Command::Spring,
                                Command::Damper, Command::Friction, Command::SetRange,
                                Command::Heartbeat}) {
-        if (ProcessMessage(MakeMessage(command, 500), state, opened, active, false)
+        if (ProcessMessage(MakeMessage(command, 500), state, opened, false)
             != expected || opened || active) return false;
     }
     for (const auto command : {Control::AttachDevice, Control::ApplyProfile,
@@ -312,7 +322,7 @@ bool RunLatchChecks(bool emergency) {
         request.command = command;
         if (ProcessControlRequest(request, state) != S_OK) return false;
     }
-    if (ProcessMessage(MakeMessage(Command::StopAll), state, opened, active, false) != S_OK)
+    if (ProcessMessage(MakeMessage(Command::StopAll), state, opened, false) != S_OK)
         return false;
     const auto status = SnapshotStatus(state);
     return status.state == dfgt::ipc::control::DeviceState::Faulted
@@ -433,9 +443,9 @@ bool RunNativeAndPark() {
     request.command = Control::ParkWheel;
     if (ProcessControlRequest(request, state) != S_OK ||
         !state.parked || state.device.open || state.device.closeCalls != 1) return false;
-    bool opened = false, forceActive = false;
-    if (ProcessMessage(MakeMessage(Command::Open), state, opened, forceActive, false)
-        != HRESULT_FROM_WIN32(ERROR_NOT_READY) || opened || forceActive ||
+    bool opened = false;
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false)
+        != HRESULT_FROM_WIN32(ERROR_NOT_READY) || opened || state.forceActive ||
         state.device.openCalls) return false;
     request.command = Control::ApplyProfile;
     if (ProcessControlRequest(request, state) != HRESULT_FROM_WIN32(ERROR_NOT_READY) ||
@@ -462,6 +472,69 @@ bool RunNativeAndPark() {
     request.command = Control::AttachDevice;
     return ProcessControlRequest(request, failed) == E_FAIL && !failed.device.openCalls;
 }
+bool RunSlotTransitions() {
+    using Control = dfgt::ipc::control::Command;
+    dfgt::ipc::control::Request request{};
+    request.command = Control::ApplyProfile;
+    FakeState state;
+    bool opened{};
+    const auto send = [&](Command command, LONG value = 0) {
+        return ProcessMessage(MakeMessage(command, value), state, opened, false);
+    };
+    const auto busy = HRESULT_FROM_WIN32(ERROR_BUSY);
+    if (send(Command::Open) != S_OK) return false;
+    state.device.boundary = true;
+    if (ProcessControlRequest(request, state) != busy || state.device.profileCalls) return false;
+    state.device.boundary = false;
+    for (auto command : {Command::Spring, Command::Damper, Command::Friction}) {
+        if (send(command, 500) != S_OK || !state.forceActive ||
+            ProcessControlRequest(request, state) != busy || state.device.profileCalls ||
+            send(Command::Constant, 500) != S_OK || !state.forceActive ||
+            send(Command::Constant, 0) != S_OK || state.forceActive ||
+            send(command, 500) != S_OK || !state.forceActive ||
+            send(Command::Heartbeat) != S_OK || !state.forceActive ||
+            CheckClientSafety(state, state.forceActive, GetTickCount64()) != ERROR_TIMEOUT)
+            return false;
+    }
+    if (state.device.conditions != 6 || state.device.stopCalls != 3 ||
+        send(Command::StopAll) != S_OK || state.forceActive ||
+        ProcessControlRequest(request, state) != S_OK || state.device.profileCalls != 1)
+        return false;
+
+    FakeState other;
+    opened = false;
+    if (ProcessMessage(MakeMessage(Command::Open), other, opened, false) != S_OK ||
+        ProcessMessage(MakeMessage(Command::Spring), other, opened, false) != S_OK)
+        return false;
+    request.command = Control::DetachDevice;
+    if (ProcessControlRequest(request, other) != S_OK || !other.sessionRevoked ||
+        CheckClientSafety(other, true, GetTickCount64() + 1000) != ERROR_OPERATION_ABORTED ||
+        ProcessMessage(MakeMessage(Command::Damper), other, opened, false) !=
+            HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) || other.device.conditions != 1)
+        return false;
+    CleanupSessionLocked(other);
+    if (other.sessionRevoked || other.forceActive || other.ffbClientConnected) return false;
+
+    if (CheckClientSafety(other, false, 0) != ERROR_SUCCESS ||
+        other.device.idlePollCalls != 1) return false;
+
+    FakeState profileFailure;
+    profileFailure.device.open = true;
+    profileFailure.device.profileResult = busy;
+    request.command = Control::ApplyProfile;
+    if (ProcessControlRequest(request, profileFailure) != busy ||
+        profileFailure.faultLatch != busy || profileFailure.device.stopCalls != 1 ||
+        SnapshotStatus(profileFailure).state != dfgt::ipc::control::DeviceState::Faulted)
+        return false;
+
+    FakeState failed;
+    failed.device.conditionResult = E_FAIL;
+    return ExchangeSession(failed, {MakeMessage(Command::Open), MakeMessage(Command::Spring),
+        MakeMessage(Command::Friction)}, {S_OK, E_FAIL}, 1, 150) &&
+        failed.device.conditions == 1 && failed.device.stopCalls == 1 &&
+        failed.faultLatch == E_FAIL && !failed.ffbClientConnected;
+}
+
 bool RunTimingLab() {
     FakeState state;
     // The same restricted session path is used by timing and watchdog labs.
@@ -505,6 +578,10 @@ int main() {
     if (!RunNativeAndPark()) {
         std::cerr << "Native transition and park scenario failed\n";
         return 5;
+    }
+    if (!RunSlotTransitions()) {
+        std::cerr << "Slot and control transitions failed\n";
+        return 7;
     }
     if (!RunTimingLab()) {
         std::cerr << "No-force timing session failed\n";

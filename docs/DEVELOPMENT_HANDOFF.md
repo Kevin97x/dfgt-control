@@ -237,3 +237,22 @@ Review delayed starts across pause/off, duration updates, infinite
 iterations and range interaction before changing mixing semantics.
 Keep scheduling and overlapped HID experiments isolated. Hosted CI
 for the new code, game/input checks and physical gates remain open.
+
+## 9. Mixed effect review (2026-12-17, supersedes section 8 next steps)
+
+The review changes based on 8a1e3d1 fix condition loss after a successful
+zero command, define slot arbitration, and guard gain, profile and detach
+transitions. See ARCHITECTURE.md for ownership and agent behavior,
+broker-failsafe-validation.md for tests and PERFORMANCE.md for idle
+measurements. The earlier automatic broker relaunch description was
+outdated. The process-local latch and one-shot launch policy remain.
+
+A delayed-acknowledgement regression covers repeated zero crossings
+and a competing gain update. Next, quantify active mixing timing tails,
+range boundary restoration and game-specific expectations for shared
+slots. Pause and actuator-off still use wall-clock deadlines. Profile
+changes can wait for an idle interval. Keep full stops, current wire
+contracts and conservative defaults. Review input acquisition and
+x86/x64 game coverage before powered work. No hardware authorization
+carries forward. Hosted CI, physical validation, packaging, rollback
+and release gates remain open.

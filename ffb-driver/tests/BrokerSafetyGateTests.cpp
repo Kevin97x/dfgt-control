@@ -45,6 +45,16 @@ int main() {
         switching.AllowNativeSwitch(true, false) ||
         !switching.AllowNativeSwitch(true, true) ||
         switching.AllowNativeSwitch(true, true)) return 9;
+    using dfgt::ipc::control::DeviceState;
+    dfgt::ipc::control::Response reply{};
+    reply.result = HRESULT_FROM_WIN32(ERROR_BUSY);
+    reply.status.connected = 1;
+    reply.status.state = DeviceState::GameActive;
+    if (!BrokerSafetyGate::ProfileDeferred(reply.result, true, reply) ||
+        BrokerSafetyGate::ProfileDeferred(reply.result, false, reply) ||
+        BrokerSafetyGate::ProfileDeferred(E_FAIL, true, reply)) return 11;
+    reply.status.state = DeviceState::Faulted;
+    if (BrokerSafetyGate::ProfileDeferred(reply.result, true, reply)) return 12;
     switching.Block();
     if (switching.AllowNativeSwitch(true, true)) return 10;
     std::cout << "Agent one-shot launch, native-switch and automation gate checks passed\n";

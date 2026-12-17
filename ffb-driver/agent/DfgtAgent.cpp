@@ -284,6 +284,8 @@ private:
             ReloadProfiles()) {
             activeProfile_.clear();
             ApplyForegroundProfile();
+        } else if (profileDeferred_) {
+            ApplyForegroundProfile();
         }
     }
 
@@ -328,6 +330,11 @@ private:
         const dfgt::agent::ProfileModel& profile) {
         if (!attached_ || !safetyGate_.AllowsProfiles()) return;
         const auto result = control_.ApplyProfile(profile.hardware);
+        if (result == S_FALSE) {
+            profileDeferred_ = true;
+            UpdateTray(L"DFGT Control - profile change pending idle output");
+            return;
+        }
         if (FAILED(result)) {
             BlockAutomation(L"DFGT Control - profile failed; automation blocked");
             return;
@@ -356,8 +363,12 @@ private:
         const auto& profile = match == profiles_.end()
             ? profiles_.front()
             : *match;
+        const bool pending = profileDeferred_;
+        profileDeferred_ = false;
         if (activeProfile_ != profile.hardware.id) {
             ApplyProfile(profile);
+        } else if (pending) {
+            UpdateTray(L"DFGT Control - " + profile.name);
         }
     }
 
@@ -591,6 +602,7 @@ private:
     dfgt::agent::ControlClient control_;
     dfgt::agent::ProfileStore store_;
     std::vector<dfgt::agent::ProfileModel> profiles_;
+    bool profileDeferred_{};
     std::wstring activeProfile_;
     FILETIME profileWriteTime_{};
 };
