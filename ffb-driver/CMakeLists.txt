@@ -221,3 +221,12 @@ target_compile_options(DfgtDurableSafetyRecordTests PRIVATE /W4 /WX /permissive-
 target_link_options(DfgtDurableSafetyRecordTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME durable-safety-record COMMAND DfgtDurableSafetyRecordTests)
 set_tests_properties(durable-safety-record PROPERTIES TIMEOUT 20)
+
+# Exercise the experimental output transport through private pipes only.
+add_executable(DfgtOverlappedHidOutputTests tests/OverlappedHidOutputTests.cpp)
+target_compile_features(DfgtOverlappedHidOutputTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtOverlappedHidOutputTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtOverlappedHidOutputTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtOverlappedHidOutputTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME overlapped-hid-output-smoke COMMAND DfgtOverlappedHidOutputTests)
+set_tests_properties(overlapped-hid-output-smoke PROPERTIES TIMEOUT 20)

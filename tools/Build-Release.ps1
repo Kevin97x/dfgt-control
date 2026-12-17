@@ -64,6 +64,7 @@ Invoke-Checked cmake @(
     'DfgtBrokerSessionFaultTests',
     'DfgtBrokerSafetyGateTests',
     'DfgtDurableSafetyRecordTests',
+    'DfgtOverlappedHidOutputTests',
     'DfgtDeviceBindingCandidates',
     'DfgtHidCapabilities',
     'DfgtNativeModeProbe')

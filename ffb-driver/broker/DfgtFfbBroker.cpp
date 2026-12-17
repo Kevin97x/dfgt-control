@@ -20,6 +20,7 @@
 #include "../shared/DfgtReports.h"
 #include "../shared/StopSequence.h"
 #include "../shared/HidIoSafety.h"
+#include "../shared/OverlappedHidOutput.h"
 #include "../shared/OverlappedPipe.h"
 #include "../shared/TimingSamples.h"
 #include "../shared/ConstantReportCache.h"
@@ -27,6 +28,8 @@
 namespace {
 
 constexpr DWORD kReadTimeoutMs = 350;
+// Experimental no-force transport only; cancellation drain can take longer.
+constexpr DWORD kLabOutputTimeoutMs = 100;
 constexpr std::uint32_t kRangeLockEngageLow = 256;
 constexpr std::uint32_t kRangeLockReleaseLow = 1024;
 constexpr std::uint32_t kRangeLockEngageHigh = 16127;
@@ -48,6 +51,11 @@ public:
         constantCache_.Invalidate();
     }
 
+    void EnableLabOverlappedOutput(bool enabled) noexcept {
+        labOverlappedOutput_ = enabled;
+        if (enabled) EnableNoForceOutput(true);
+    }
+
     HRESULT Open(const wchar_t* path) noexcept {
         Close();
         if (path == nullptr || path[0] == L'\0') return E_INVALIDARG;
@@ -57,7 +65,7 @@ public:
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr,
             OPEN_EXISTING,
-            0,
+            labOverlappedOutput_ ? FILE_FLAG_OVERLAPPED : 0,
             nullptr);
         if (handle_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
 
@@ -102,7 +110,9 @@ public:
         if (HidP_GetCaps(preparsedData_, &capabilities) !=
                 HIDP_STATUS_SUCCESS ||
             capabilities.InputReportByteLength == 0 ||
-            capabilities.InputReportByteLength > readBuffer_.size()) {
+            capabilities.InputReportByteLength > readBuffer_.size() ||
+            (labOverlappedOutput_ &&
+             capabilities.OutputReportByteLength != dfgt::reports::OutputReport{}.size())) {
             Close();
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         }
@@ -415,6 +425,9 @@ private:
         if (handle_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         if (noForceOutput_ && !dfgt::safety::AllowedWithoutForce(report))
             return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        // No fallback or automatic retry of an uncertain experimental write.
+        if (labOverlappedOutput_)
+            return labOutput_.Send(handle_, report, kLabOutputTimeoutMs);
         if (HidD_SetOutputReport(
                 handle_,
                 const_cast<std::uint8_t*>(report.data()),
@@ -433,6 +446,8 @@ private:
     dfgt::reports::ConstantReportCache constantCache_;
     bool deduplicateConstant_{false};
     bool noForceOutput_{false};
+    bool labOverlappedOutput_{false};
+    dfgt::hid::OverlappedOutput labOutput_;
     HANDLE handle_{INVALID_HANDLE_VALUE};
     HANDLE readHandle_{INVALID_HANDLE_VALUE};
     HANDLE readEvent_{nullptr};
@@ -1161,8 +1176,10 @@ void RunControlServer(
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    const bool watchdogTest =
-        argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-test") == 0;
+    const bool labOverlappedOutput =
+        argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-overlapped") == 0;
+    const bool watchdogTest = labOverlappedOutput ||
+        (argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-test") == 0);
     const bool diagnostics = watchdogTest ||
         (argc == 2 &&
         (wcscmp(argv[1], L"--diagnostics") == 0 ||
@@ -1177,7 +1194,8 @@ int wmain(int argc, wchar_t** argv) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
                L"[--diagnostics|--diagnostics-no-force|--timing|"
-               L"--experimental-constant-dedup|--diagnostics-watchdog-test]\n";
+               L"--experimental-constant-dedup|--diagnostics-watchdog-test|"
+               L"--diagnostics-watchdog-overlapped]\n";
         return 2;
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -1191,6 +1209,11 @@ int wmain(int argc, wchar_t** argv) {
     BrokerState state;
     state.device.EnableConstantDedup(deduplicateConstant);
     state.device.EnableNoForceOutput(suppressForceWrites);
+    state.device.EnableLabOverlappedOutput(labOverlappedOutput);
+    if (labOverlappedOutput)
+        std::wcout << L"{\"event\":\"lab-output-transport\",\"transport\":"
+                      L"\"overlapped-writefile\",\"cancelAfterMs\":"
+                   << kLabOutputTimeoutMs << L",\"noForce\":true}\n" << std::flush;
     std::jthread controlThread;
     if (!watchdogTest) {
         controlThread = std::jthread(
