@@ -289,3 +289,38 @@ sample count, not a hard wall-clock guarantee against driver stalls.
 Hosted CI builds both variants, verifies DLL activation/unload and exercises
 the restricted real broker session loop with a fake device, not physical
 timing capture. CI pending.
+
+## Reference PC isolated timing capture and stop-path experiment
+
+At e077d78, native C29A REV_1322, x64 broker and sequential x64/x86
+lab providers, both captures returned 30/30 samples per operation, zero
+dropped and successful DLL unload. Motor force was suppressed.
+
+| COM call (ms) | x64 mean | x64 p95 | x86 mean | x86 p95 |
+|---|---:|---:|---:|---:|
+| StartEffect | 18.027313 | 18.050500 | 18.029760 | 18.048000 |
+| StopEffect | 17.971997 | 17.986900 | 17.969830 | 17.986100 |
+
+Broker QPC frequency 10 MHz. Each session acknowledged 33 logical
+nonzero constants (500), 69 StopAll commands and clean Close. Constant
+processing mean 1.36364 ticks (0.136364 us) in both sessions; throughAck
+mean 53.2121/55.6364 ticks (5.32121/5.56364 us), x64/x86. There were
+no dropped broker samples. These broker samples exclude the real stop
+reports; they cannot explain the entire COM call. Source inspection
+identifies RenderEverythingLocked issuing a six-report stop sequence
+on both start and stop. This is the leading hypothesis for ~18 ms,
+not an isolated HID measurement yet.
+
+The next revision records StopAll processing and throughAck separately
+from force-command statistics (4096 samples per distribution), and adds
+`--timing-no-force-overlapped` on the same restricted timing endpoint.
+It uses the previously isolated overlapped WriteFile transport, with
+a 100 ms cancellation-request deadline per write and mandatory drain.
+Both variants retain every stop report, no-force allowlist, watchdog
+lease and actual range cleanup. No fallback/replay of an uncertain
+overlapped write. The ordinary broker transport is unchanged.
+The timing probe now additionally checks all 12 NODOWNLOAD parameter
+sets and two invalid inputs before measured calls, reusing the smoke
+test helper. This validates parsing, not effect fidelity or physical
+output. CI and physical A/B validation pending. Keep external motor
+power disconnected and stop any other wheel broker before either run.

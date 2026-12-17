@@ -104,3 +104,16 @@ Add DfgtDirectInputInventory for x86 and x64. Explicit --inspect enumerates atta
 ## Isolated no-force timing experiment
 
 Record the December 17 Raw Input and synthetic IPC measurements in PERFORMANCE.md. Add a separate no-force timing endpoint and unpackaged provider variant compiled against that endpoint only. Use existing restricted watchdog commands and output allowlist; no control server or automatic native switch. Add bounded COM StartEffect/StopEffect call sampling using a finite logical constant effect, and tag broker timing summaries as suppressed. Hosted tests cover both DLL ABI checks and fake-device no-force session behavior. No powered test, production output transport or effect arithmetic change. See PERFORMANCE.md for restrictions and measurement boundaries. CI pending.
+
+## Stop-path measurement and isolated transport comparison
+
+CI #112 (50032099601) passed 11/11 x64/x86 tests, both regular/lab DLL
+ABI checks and packaging/install lifecycle. Local e077d78 x86/x64
+timing capture passed 30/30 start and stop samples each, 33 logical
+constants and 69 StopAll commands per broker session, no dropped
+samples and successful unload. See PERFORMANCE.md for exact timing.
+Add paired stop-command distributions and isolated overlapped A/B
+timing mode; reuse the NODOWNLOAD validation helper in both probes.
+No stop-report reductions, default transport changes or physical
+force tests. Fake session verifies separate stop and force timing
+counts; CI and physical A/B validation pending.

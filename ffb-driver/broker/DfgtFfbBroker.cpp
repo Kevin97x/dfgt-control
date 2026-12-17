@@ -796,7 +796,8 @@ SECURITY_ATTRIBUTES MakePipeSecurity(PSECURITY_DESCRIPTOR& descriptor) {
 // processing commands. Report on session exit, after normal stop handling.
 class SessionTiming final {
 public:
-    explicit SessionTiming(bool noForce) noexcept : noForce_(noForce) {
+    explicit SessionTiming(bool noForce, bool overlapped = false) noexcept
+        : noForce_(noForce), overlapped_(overlapped) {
         LARGE_INTEGER frequency{};
         if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
             frequency_ = frequency.QuadPart;
@@ -806,21 +807,25 @@ public:
         LARGE_INTEGER counter{};
         return QueryPerformanceCounter(&counter) ? counter.QuadPart : -1;
     }
-    static bool IsForceCommand(dfgt::ipc::Command command) noexcept {
+    static bool IsMeasuredCommand(dfgt::ipc::Command command) noexcept {
         using dfgt::ipc::Command;
         return command == Command::Constant || command == Command::Spring ||
-            command == Command::Damper || command == Command::Friction;
+            command == Command::Damper || command == Command::Friction ||
+            command == Command::StopAll;
     }
-    void Record(std::int64_t start, std::int64_t processed,
-                std::int64_t acknowledged) noexcept {
-        // Keep both distributions paired, even on a clock failure.
+    void Record(dfgt::ipc::Command command, std::int64_t start,
+                std::int64_t processed, std::int64_t acknowledged) noexcept {
+        const bool stop = command == dfgt::ipc::Command::StopAll;
+        auto& processing = stop ? stopProcessing_ : processing_;
+        auto& total = stop ? stopTotal_ : total_;
+        // Keep each pair of distributions aligned, even on a clock failure.
         if (start < 0 || processed < start || acknowledged < processed) {
-            processing_.Add(-1, -1);
-            total_.Add(-1, -1);
+            processing.Add(-1, -1);
+            total.Add(-1, -1);
             return;
         }
-        processing_.Add(start, processed);
-        total_.Add(start, acknowledged);
+        processing.Add(start, processed);
+        total.Add(start, acknowledged);
     }
     ~SessionTiming() {
         if (!Valid()) return;
@@ -828,8 +833,12 @@ public:
                       L"\"frequencyHz\":" << frequency_
                    << L",\"sampleLimit\":4096"
                    << L",\"forceWritesSuppressed\":" << (noForce_ ? L"true" : L"false");
+        std::wcout << L",\"outputTransport\":\""
+            << (overlapped_ ? L"overlapped-writefile" : L"synchronous") << L"\"";
         Print(L"processingTicks", processing_.Finish());
         Print(L"throughAckTicks", total_.Finish());
+        Print(L"stopProcessingTicks", stopProcessing_.Finish());
+        Print(L"stopThroughAckTicks", stopTotal_.Finish());
         std::wcout << L"}\n" << std::flush;
     }
 private:
@@ -844,8 +853,11 @@ private:
     }
     std::int64_t frequency_{};
     bool noForce_{};
+    bool overlapped_{};
     dfgt::timing::Samples<4096> processing_;
     dfgt::timing::Samples<4096> total_;
+    dfgt::timing::Samples<4096> stopProcessing_;
+    dfgt::timing::Samples<4096> stopTotal_;
 };
 
 template<class State>
@@ -855,10 +867,11 @@ int RunClient(
     bool diagnostics,
     bool suppressForceWrites,
     bool measureTiming,
-    bool watchdogTest) {
+    bool watchdogTest,
+    bool overlappedOutput = false) {
     std::unique_ptr<SessionTiming> timing;
     if (measureTiming) {
-        timing.reset(new (std::nothrow) SessionTiming(suppressForceWrites));
+        timing.reset(new (std::nothrow) SessionTiming(suppressForceWrites, overlappedOutput));
         if (!timing || !timing->Valid()) {
             timing.reset();
             std::wcerr << L"Timing capture unavailable.\n";
@@ -897,7 +910,7 @@ int RunClient(
                 << std::flush;
             return 0;
         }
-        const bool capture = timing && SessionTiming::IsForceCommand(message.command);
+        const bool capture = timing && SessionTiming::IsMeasuredCommand(message.command);
         const auto started = capture ? SessionTiming::Now() : -1;
         const bool previouslyActive = forceActive;
         const auto commandStartTick = diagnostics ? GetTickCount64() : 0;
@@ -1015,7 +1028,7 @@ int RunClient(
             return 0;
         }
         if (capture && SUCCEEDED(result))
-            timing->Record(started, processed, SessionTiming::Now());
+            timing->Record(message.command, started, processed, SessionTiming::Now());
         if (message.command == dfgt::ipc::Command::Close) {
             if (diagnostics || measureTiming) {
                 std::wcout
@@ -1260,16 +1273,19 @@ void RunControlServer(
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    const bool labOverlappedOutput =
+    const bool timingOverlapped =
+        argc == 2 && wcscmp(argv[1], L"--timing-no-force-overlapped") == 0;
+    const bool watchdogOverlapped =
         argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-overlapped") == 0;
-    const bool watchdogTest = labOverlappedOutput ||
+    const bool labOverlappedOutput = watchdogOverlapped || timingOverlapped;
+    const bool watchdogTest = watchdogOverlapped ||
         (argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-test") == 0);
     const bool diagnostics = watchdogTest ||
         (argc == 2 &&
         (wcscmp(argv[1], L"--diagnostics") == 0 ||
          wcscmp(argv[1], L"--diagnostics-no-force") == 0));
-    const bool timingLab =
-        argc == 2 && wcscmp(argv[1], L"--timing-no-force") == 0;
+    const bool timingLab = timingOverlapped ||
+        (argc == 2 && wcscmp(argv[1], L"--timing-no-force") == 0);
     const bool suppressForceWrites = watchdogTest || timingLab ||
         (argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0);
     const bool measureTiming = timingLab ||
@@ -1280,6 +1296,7 @@ int wmain(int argc, wchar_t** argv) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
                L"[--diagnostics|--diagnostics-no-force|--timing|--timing-no-force|"
+               L"--timing-no-force-overlapped|"
                L"--experimental-constant-dedup|--diagnostics-watchdog-test|"
                L"--diagnostics-watchdog-overlapped]\n";
         return 2;
@@ -1340,7 +1357,8 @@ int wmain(int argc, wchar_t** argv) {
                 diagnostics,
                 suppressForceWrites,
                 measureTiming,
-                watchdogTest || timingLab);
+                watchdogTest || timingLab,
+                labOverlappedOutput);
         }
         const BOOL disconnected = DisconnectNamedPipe(pipe);
         const DWORD disconnectError = disconnected ? ERROR_SUCCESS : GetLastError();

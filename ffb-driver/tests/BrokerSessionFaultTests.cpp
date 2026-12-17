@@ -3,6 +3,7 @@
 #define wmain DfgtBrokerUnusedEntryPoint
 #include "../broker/DfgtFfbBroker.cpp"
 #undef wmain
+#include <sstream>
 
 namespace {
 using dfgt::ipc::Command;
@@ -465,10 +466,17 @@ bool RunTimingLab() {
     FakeState state;
     // The same restricted session path is used by timing and watchdog labs.
     // A logical constant is acknowledged but never reaches the fake motor.
-    if (!ExchangeSession(state,
+    std::wostringstream output;
+    auto* previous = std::wcout.rdbuf(output.rdbuf());
+    const bool exchanged = ExchangeSession(state,
             {MakeMessage(Command::Open), MakeMessage(Command::Constant, 500),
              MakeMessage(Command::StopAll), MakeMessage(Command::Close)},
-            {S_OK, S_OK, S_OK, S_OK}, 0, 120, true))
+            {S_OK, S_OK, S_OK, S_OK}, 0, 120, true);
+    std::wcout.rdbuf(previous);
+    if (!exchanged ||
+        output.str().find(L"\"processingTicks\":{\"count\":1,\"dropped\":0") == std::wstring::npos ||
+        output.str().find(L"\"stopProcessingTicks\":{\"count\":1,\"dropped\":0") == std::wstring::npos ||
+        output.str().find(L"\"stopThroughAckTicks\":{\"count\":1,\"dropped\":0") == std::wstring::npos)
         return false;
     return state.device.constantCalls == 0 && state.faultLatch == S_OK &&
         !state.ffbClientConnected && state.device.openCalls == 1;

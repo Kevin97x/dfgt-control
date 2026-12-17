@@ -9,6 +9,7 @@
 #include <string_view>
 #include "../shared/NativeDeviceDiscovery.h"
 #include "../shared/TimingSamples.h"
+#include "EffectValidation.h"
 
 namespace {
 constexpr GUID kProviderClass{
@@ -92,6 +93,15 @@ int wmain(int argc, wchar_t** argv) {
     init.pwszDeviceInterface = wheels[0].path.data();
     result = driver.value->DeviceID(0x0800, 1, TRUE, 0, &init);
     if (FAILED(result)) return Fail("isolated broker DeviceID", result);
+    const auto validation = dfgt::tests::ValidateEffects(driver.value);
+    if (!validation.Passed()) {
+        std::cerr << "Effect parameter validation: accepted=" << validation.accepted
+            << ", invalidPeriodicRejected=" << validation.rejectedInvalidPeriodic
+            << ", invalidCustomRejected=" << validation.rejectedInvalidCustom << '\n';
+        driver.value->SendForceFeedbackCommand(1, DISFFC_STOPALL);
+        driver.value->DeviceID(0x0800, 1, FALSE, 0, &init);
+        return Fail("effect parameter validation");
+    }
     DWORD axis = DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(0);
     LONG direction = 1;
     DICONSTANTFORCE constant{500};
@@ -138,6 +148,8 @@ int wmain(int argc, wchar_t** argv) {
         << sizeof(void*) * 8 << ",\"warmup\":" << kWarmup;
     Print("startEffectCall", startStats, scale);
     Print("stopEffectCall", stopStats, scale);
-    std::cout << ",\"physicalForceMeasured\":false,\"canUnload\":true}\n";
+    std::cout << ",\"validatedEffects\":" << validation.accepted
+        << ",\"rejectedInvalidPeriodic\":true,\"rejectedInvalidCustom\":true"
+        << ",\"physicalForceMeasured\":false,\"canUnload\":true}\n";
     return 0;
 }
