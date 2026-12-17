@@ -1,0 +1,228 @@
+// Compile the actual broker session implementation with an inert device.
+// Rename its entry point; no production pipe or HID handle is opened.
+#define wmain DfgtBrokerUnusedEntryPoint
+#include "../broker/DfgtFfbBroker.cpp"
+#undef wmain
+
+namespace {
+using dfgt::ipc::Command;
+using dfgt::ipc::Message;
+using dfgt::ipc::Response;
+
+struct FakeDevice {
+    bool open{};
+    unsigned constantCalls{};
+    unsigned stopCalls{};
+    unsigned rangeCalls{};
+    HRESULT constantResult{S_OK};
+    std::array<HRESULT, 4> stops{};
+    std::array<HRESULT, 4> ranges{};
+
+    bool IsOpen() const noexcept { return open; }
+    HRESULT Open(const wchar_t*) noexcept { open = true; return S_OK; }
+    HRESULT PollRangeLock() noexcept { return S_OK; }
+    HRESULT Constant(std::int32_t, std::int32_t) noexcept {
+        ++constantCalls;
+        return constantResult;
+    }
+    HRESULT StopAll() noexcept {
+        const auto i = stopCalls++;
+        return i < stops.size() ? stops[i] : E_UNEXPECTED;
+    }
+    HRESULT SetRange(std::int32_t) noexcept {
+        const auto i = rangeCalls++;
+        return i < ranges.size() ? ranges[i] : E_UNEXPECTED;
+    }
+    HRESULT Spring(std::int32_t, std::int32_t, std::int32_t,
+                   std::int32_t, std::int32_t, std::int32_t) noexcept {
+        return E_NOTIMPL;
+    }
+    HRESULT Damper(std::int32_t, std::int32_t, std::int32_t, std::int32_t) noexcept {
+        return E_NOTIMPL;
+    }
+    HRESULT Friction(std::int32_t, std::int32_t, std::int32_t, std::int32_t) noexcept {
+        return E_NOTIMPL;
+    }
+};
+
+struct FakeState {
+    std::mutex mutex;
+    FakeDevice device;
+    bool ffbClientConnected{};
+    bool controlClientConnected{};
+    std::uint32_t failSafeCount{};
+    HRESULT lastResult{S_OK};
+};
+
+class TestHandle {
+public:
+    explicit TestHandle(HANDLE value) : value_(value) {}
+    ~TestHandle() { if (valid()) CloseHandle(value_); }
+    TestHandle(const TestHandle&) = delete;
+    TestHandle& operator=(const TestHandle&) = delete;
+    HANDLE get() const noexcept { return value_; }
+    bool valid() const noexcept { return value_ && value_ != INVALID_HANDLE_VALUE; }
+private:
+    HANDLE value_;
+};
+
+Message MakeMessage(Command command, std::int32_t value = 0) {
+    Message m{};
+    m.command = command;
+    m.value = value;
+    return m;
+}
+
+bool Run(unsigned scenario) {
+    FakeState state;
+    std::vector<Message> messages{MakeMessage(Command::Open)};
+    std::vector<HRESULT> expected{S_OK};
+    unsigned stops = 1;
+    unsigned ranges = 1;
+    unsigned constants = 0;
+    HRESULT fault = E_FAIL;
+    HRESULT last = E_FAIL;
+    bool failed = true;
+
+    switch (scenario) {
+    case 0: // Failed nonzero constant.
+        messages.push_back(MakeMessage(Command::Constant, 500));
+        state.device.constantResult = fault;
+        constants = 1;
+        break;
+    case 1: // Failed zero constant (stop).
+        messages.push_back(MakeMessage(Command::Constant));
+        state.device.stops[0] = fault;
+        stops = 2;
+        break;
+    case 2: // Explicit failed StopAll.
+        messages.push_back(MakeMessage(Command::StopAll));
+        state.device.stops[0] = fault;
+        stops = 2;
+        break;
+    case 3: // Close with failed stop.
+        messages.push_back(MakeMessage(Command::Close));
+        state.device.stops[0] = fault;
+        stops = ranges = 2;
+        break;
+    case 4: // Close with failed range restore.
+        messages.push_back(MakeMessage(Command::Close));
+        state.device.ranges[0] = fault;
+        stops = ranges = 2;
+        break;
+    case 5: // Both fail: preserve original stop failure.
+        messages.push_back(MakeMessage(Command::Close));
+        state.device.stops[0] = fault;
+        state.device.ranges[0] = E_ACCESSDENIED;
+        stops = ranges = 2;
+        break;
+    case 6: // Cleanup itself fails: retain cleanup stop error in state.
+        messages.push_back(MakeMessage(Command::Constant, 500));
+        state.device.constantResult = fault;
+        state.device.stops[0] = E_ACCESSDENIED;
+        state.device.ranges[0] = E_HANDLE;
+        last = E_ACCESSDENIED;
+        constants = 1;
+        break;
+    case 7: // Duplicate Open must not clear an active lease.
+        messages.push_back(MakeMessage(Command::Constant, 500));
+        expected.push_back(S_OK);
+        messages.push_back(MakeMessage(Command::Open));
+        fault = last = E_INVALIDARG;
+        constants = 1;
+        break;
+    case 8: // Active control session: no range reset.
+        messages.push_back(MakeMessage(Command::StopAll));
+        state.controlClientConnected = true;
+        state.device.stops[0] = fault;
+        stops = 2;
+        ranges = 0;
+        break;
+    case 9: // Normal successful session.
+        messages.push_back(MakeMessage(Command::Constant, 500));
+        messages.push_back(MakeMessage(Command::Heartbeat));
+        messages.push_back(MakeMessage(Command::StopAll));
+        messages.push_back(MakeMessage(Command::Close));
+        expected.insert(expected.end(), 4, S_OK);
+        constants = 1;
+        stops = 2;
+        last = S_OK;
+        failed = false;
+        break;
+    case 10: // Retry stop succeeds but cleanup range fails.
+        messages.push_back(MakeMessage(Command::StopAll));
+        state.device.stops[0] = fault;
+        state.device.ranges[0] = E_HANDLE;
+        stops = 2;
+        last = E_HANDLE;
+        break;
+    default:
+        return false;
+    }
+
+    if (failed) {
+        expected.push_back(fault);
+        // Queue follow-up commands before the broker runs. They must remain unread.
+        messages.push_back(MakeMessage(Command::Heartbeat));
+        messages.push_back(MakeMessage(Command::Constant, 700));
+    }
+
+    const auto name = std::wstring(L"\\\\.\\pipe\\DfgtSessionTest.") +
+        std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(scenario);
+    TestHandle server(CreateNamedPipeW(name.c_str(),
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 16384, 16384, 0, nullptr));
+    if (!server.valid()) return false;
+    TestHandle client(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+        nullptr, OPEN_EXISTING, 0, nullptr));
+    if (!client.valid()) return false;
+    dfgt::pipe::Operation connection;
+    if (connection.Connect(server.get()) != ERROR_SUCCESS) return false;
+
+    std::uint32_t sequence = 0;
+    for (auto& m : messages) {
+        m.sequence = ++sequence;
+        DWORD written = 0;
+        if (!WriteFile(client.get(), &m, static_cast<DWORD>(sizeof(m)), &written, nullptr)
+            || written != sizeof(m)) return false;
+    }
+
+    // The production session loop returns before the outer broker disconnects.
+    // The test checks its exact replies and the unread request queue.
+    if (RunClient(server.get(), state, false, false, false, false) != 0) return false;
+    DWORD available = 0;
+    if (!PeekNamedPipe(client.get(), nullptr, 0, nullptr, &available, nullptr)
+        || available != expected.size() * sizeof(Response)) return false;
+    sequence = 0;
+    for (const auto result : expected) {
+        Response reply{};
+        DWORD bytes = 0;
+        if (!ReadFile(client.get(), &reply, static_cast<DWORD>(sizeof(reply)), &bytes, nullptr)
+            || bytes != sizeof(reply) || reply.magic != dfgt::ipc::Magic
+            || reply.version != dfgt::ipc::Version || reply.size != sizeof(reply)
+            || reply.sequence != ++sequence || reply.result != result) return false;
+    }
+    if (!PeekNamedPipe(server.get(), nullptr, 0, nullptr, &available, nullptr)
+        || available != (failed ? 2 * sizeof(Message) : 0)) return false;
+    if (!DisconnectNamedPipe(server.get())) return false;
+
+    return !state.ffbClientConnected
+        && state.failSafeCount == (failed ? 1u : 0u)
+        && state.lastResult == last
+        && state.device.constantCalls == constants
+        && state.device.stopCalls == stops
+        && state.device.rangeCalls == ranges;
+}
+}
+
+int main() {
+    for (unsigned scenario = 0; scenario < 11; ++scenario) {
+        if (!Run(scenario)) {
+            std::cerr << "Broker session scenario failed: " << scenario << "\n";
+            return 1;
+        }
+    }
+    std::cout << "Eleven hardware-free broker session scenarios passed\n";
+    return 0;
+}
