@@ -39,6 +39,12 @@ public:
         if (!event_) return error_;
         if (checkIntervalMs == 0 || checkIntervalMs == INFINITE)
             return ERROR_INVALID_PARAMETER;
+        // Sequential transfers may share this event. Completion or the
+        // cancellation drain below always precedes reuse. Never reuse the
+        // session after a transfer error.
+        if (!ResetEvent(event_)) return GetLastError();
+        operation_ = {};
+        operation_.hEvent = event_;
         DWORD status = check();
         if (status != ERROR_SUCCESS) return status;
         DWORD bytes = 0;

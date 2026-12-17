@@ -18,18 +18,30 @@
 
 #include "../shared/BrokerProtocol.h"
 #include "../shared/DfgtReports.h"
+#include "../shared/SteeringRange.h"
+#include "../shared/StopSequence.h"
+#include "../shared/HidIoSafety.h"
+#include "../shared/OverlappedHidOutput.h"
 #include "../shared/OverlappedPipe.h"
 #include "../shared/TimingSamples.h"
 #include "../shared/ConstantReportCache.h"
+#include "../shared/NativeModeTransition.h"
 
 namespace {
 
 constexpr DWORD kReadTimeoutMs = 350;
-constexpr std::uint32_t kRangeLockEngageLow = 256;
-constexpr std::uint32_t kRangeLockReleaseLow = 1024;
-constexpr std::uint32_t kRangeLockEngageHigh = 16127;
-constexpr std::uint32_t kRangeLockReleaseHigh = 15359;
+// Experimental no-force transport only; cancellation drain can take longer.
+constexpr DWORD kLabOutputTimeoutMs = 100;
 constexpr std::int32_t kRangeLockMagnitude = 3000;
+
+bool ValidProfile(const dfgt::ipc::control::Profile& profile) noexcept {
+    const auto gain = [](int v) { return v >= 0 && v <= 10000; };
+    return profile.id[dfgt::ipc::control::ProfileIdCharacters - 1] == L'\0' &&
+        dfgt::reports::SteeringRange::ValidDegrees(profile.rangeDegrees) &&
+        profile.boundaryForce >= 0 && profile.boundaryForce <= 5000 &&
+        gain(profile.overallGain) && gain(profile.springGain) &&
+        gain(profile.damperGain) && gain(profile.frictionGain) && gain(profile.periodicGain);
+}
 
 class HidDevice final {
 public:
@@ -38,6 +50,44 @@ public:
     void EnableConstantDedup(bool enabled) noexcept {
         deduplicateConstant_ = enabled;
         constantCache_.Invalidate();
+    }
+
+    // Set before the IPC endpoints are started; immutable while serving.
+    void EnableNoForceOutput(bool enabled) noexcept {
+        noForceOutput_ = enabled;
+        constantCache_.Invalidate();
+    }
+
+    void EnableLabOverlappedOutput(bool enabled) noexcept {
+        labOverlappedOutput_ = enabled;
+        if (enabled) EnableNoForceOutput(true);
+    }
+
+    bool NativeSwitchAllowed() const noexcept { return noForceOutput_; }
+
+    // Only called under the broker device mutex, with no established game
+    // session or open HID handle. Native transition output is a separate,
+    // strict reference sequence, not a bypass for arbitrary effect reports.
+    HRESULT InitializeNative(const wchar_t* path) {
+        using namespace dfgt::native_mode;
+        if (!NativeSwitchAllowed() || IsOpen()) return E_ACCESSDENIED;
+        std::vector<Candidate> candidates;
+        if (!Scan(candidates) || candidates.size() != 1 ||
+            candidates[0].path != path || candidates[0].pid != 0xC294 ||
+            candidates[0].location.empty())
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        const auto switched = SwitchReference(candidates[0].path, candidates[0].location);
+        if (switched.state != TransitionState::Verified)
+            return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+        // Reconfirm the exact verified native path before acquiring it.
+        std::vector<Candidate> fresh;
+        ReferenceProfile profile{};
+        if (!Scan(fresh) || fresh.size() != 1 || fresh[0].pid != 0xC29A ||
+            fresh[0].path != switched.nativePath ||
+            !SameLocation(fresh[0].location, candidates[0].location) ||
+            !ReadProfile(fresh[0], profile) || !IsReferenceNative(profile))
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        return Open(switched.nativePath.c_str());
     }
 
     HRESULT Open(const wchar_t* path) noexcept {
@@ -49,7 +99,7 @@ public:
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr,
             OPEN_EXISTING,
-            0,
+            labOverlappedOutput_ ? FILE_FLAG_OVERLAPPED : 0,
             nullptr);
         if (handle_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
 
@@ -94,7 +144,9 @@ public:
         if (HidP_GetCaps(preparsedData_, &capabilities) !=
                 HIDP_STATUS_SUCCESS ||
             capabilities.InputReportByteLength == 0 ||
-            capabilities.InputReportByteLength > readBuffer_.size()) {
+            capabilities.InputReportByteLength > readBuffer_.size() ||
+            (labOverlappedOutput_ &&
+             capabilities.OutputReportByteLength != dfgt::reports::OutputReport{}.size())) {
             Close();
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         }
@@ -113,32 +165,27 @@ public:
         const auto bounded = std::clamp(magnitude, -10000, 10000);
         const auto boundedPeriodic =
             std::clamp(periodicMagnitude, -10000, 10000);
-        baseConstant_ = static_cast<std::int32_t>(
+        const auto mixed = static_cast<std::int32_t>(
             static_cast<std::int64_t>(bounded) * overallGain_ / 10000 +
             static_cast<std::int64_t>(boundedPeriodic) *
                 periodicGain_ * overallGain_ / 10000 / 10000);
-        baseConstant_ =
-            std::clamp(baseConstant_, -10000, 10000);
-        if (rangeLockState_ != 0) return S_OK;
-        return baseConstant_ == 0
-            ? Send(dfgt::reports::StopSlotOne())
-            : SendConstant(dfgt::reports::Constant(baseConstant_));
+        const auto report = steering_.SetBase(mixed);
+        if (!report) return S_OK;
+        return mixed == 0 ? Send(*report) : SendConstant(*report);
     }
 
     HRESULT SetRange(std::int32_t degrees) noexcept {
-        if (degrees < 40 || degrees > 900) return E_INVALIDARG;
+        if (!dfgt::reports::SteeringRange::ValidDegrees(degrees)) return E_INVALIDARG;
         const auto result = Send(dfgt::reports::Range(degrees));
         if (FAILED(result)) return result;
-        rangeDegrees_ = degrees;
-        if (degrees == 900 && rangeLockState_ != 0) {
-            rangeLockState_ = 0;
-            return RestoreBaseConstant();
-        }
-        return S_OK;
+        const auto restore = steering_.SetDegrees(degrees);
+        return restore ? Send(*restore) : S_OK;
     }
 
-    HRESULT PollRangeLock() noexcept {
-        if (readHandle_ == INVALID_HANDLE_VALUE || !readPending_) return S_OK;
+    HRESULT PollRangeLock(ULONGLONG leaseDeadline) noexcept {
+        if (!IsOpen()) return S_OK;
+        if (readHandle_ == INVALID_HANDLE_VALUE || !readPending_)
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         DWORD bytesRead = 0;
         if (!GetOverlappedResult(
                 readHandle_,
@@ -176,28 +223,16 @@ public:
                     result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
                     break;
                 }
-                if (rangeDegrees_ >= 900) continue;
-                auto nextState = rangeLockState_;
-                if (rangeLockState_ == 0) {
-                    if (x <= kRangeLockEngageLow) nextState = -1;
-                    else if (x >= kRangeLockEngageHigh) nextState = 1;
-                } else if (
-                    rangeLockState_ < 0 &&
-                    x >= kRangeLockReleaseLow) {
-                    nextState = 0;
-                } else if (
-                    rangeLockState_ > 0 &&
-                    x <= kRangeLockReleaseHigh) {
-                    nextState = 0;
+                if (!dfgt::reports::SteeringRange::ValidPosition(x)) {
+                    result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                    break;
                 }
-                if (nextState == rangeLockState_) continue;
-                rangeLockState_ = nextState;
-                result = rangeLockState_ == 0
-                    ? RestoreBaseConstant()
-                    : Send(dfgt::reports::Constant(
-                        rangeLockState_ < 0
-                            ? -boundaryForce_
-                            : boundaryForce_));
+                // A previous report in this batch may have blocked in HID.
+                // The caller checks expiry again after polling and disconnects.
+                if (!leaseDeadline || noForceOutput_ || steering_.Degrees() == 900 ||
+                    GetTickCount64() >= leaseDeadline) continue;
+                if (const auto report = steering_.Update(x, boundaryForce_))
+                    result = Send(*report);
             }
         }
         const auto nextRead = BeginRead();
@@ -206,20 +241,11 @@ public:
 
     HRESULT StopAll() noexcept {
         if (handle_ == INVALID_HANDLE_VALUE) return S_OK;
-        const std::array reports{
-            dfgt::reports::StopAll(),
-            dfgt::reports::DisableAutoCenter(),
-            dfgt::reports::StopSlotOne(),
-            dfgt::reports::StopSlotTwo(),
-            dfgt::reports::StopSlotThree(),
-            dfgt::reports::StopSlotFour()};
-        HRESULT firstFailure = S_OK;
-        for (const auto& report : reports) {
-            const auto result = Send(report);
-            if (FAILED(result) && SUCCEEDED(firstFailure)) firstFailure = result;
-        }
-        baseConstant_ = 0;
-        rangeLockState_ = 0;
+        const auto firstFailure = dfgt::safety::SendStopSequence(
+            [this](const dfgt::reports::OutputReport& report) noexcept {
+                return Send(report);
+            });
+        steering_.ClearOutput();
         return firstFailure;
     }
 
@@ -263,14 +289,27 @@ public:
             positiveSaturation));
     }
 
-    void Close() noexcept {
+    HRESULT Close() noexcept {
         constantCache_.Invalidate();
+        HRESULT result = S_OK;
         if (handle_ != INVALID_HANDLE_VALUE) {
-            StopAll();
-            Send(dfgt::reports::Range(900));
+            result = StopAll();
+            const auto rangeResult = Send(dfgt::reports::Range(900));
+            if (SUCCEEDED(result) && FAILED(rangeResult)) result = rangeResult;
         }
         if (readHandle_ != INVALID_HANDLE_VALUE) {
-            CancelIoEx(readHandle_, &readOverlapped_);
+            // Cancellation is only a request. Keep the event, OVERLAPPED
+            // and read buffer alive until the operation has completed.
+            if (readPending_) {
+                CancelIoEx(readHandle_, &readOverlapped_);
+                DWORD transferred = 0;
+                if (!GetOverlappedResult(readHandle_, &readOverlapped_,
+                                         &transferred, TRUE)) {
+                    const auto error = GetLastError();
+                    if (error != ERROR_OPERATION_ABORTED && SUCCEEDED(result))
+                        result = HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE);
+                }
+            }
             CloseHandle(readHandle_);
             readHandle_ = INVALID_HANDLE_VALUE;
         }
@@ -287,25 +326,12 @@ public:
             CloseHandle(handle_);
             handle_ = INVALID_HANDLE_VALUE;
         }
-        rangeDegrees_ = 900;
-        baseConstant_ = 0;
-        rangeLockState_ = 0;
+        steering_ = {};
+        return result;
     }
 
     HRESULT ApplyProfile(
         const dfgt::ipc::control::Profile& profile) noexcept {
-        if (profile.id[dfgt::ipc::control::ProfileIdCharacters - 1] != L'\0' ||
-            profile.rangeDegrees < 40 ||
-            profile.rangeDegrees > 900 ||
-            !ValidGain(profile.overallGain) ||
-            profile.boundaryForce < 0 ||
-            profile.boundaryForce > 5000 ||
-            !ValidGain(profile.springGain) ||
-            !ValidGain(profile.damperGain) ||
-            !ValidGain(profile.frictionGain) ||
-            !ValidGain(profile.periodicGain)) {
-            return E_INVALIDARG;
-        }
         if (handle_ == INVALID_HANDLE_VALUE) {
             return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         }
@@ -324,6 +350,8 @@ public:
         return S_OK;
     }
 
+    bool RangeForceActive() const noexcept { return steering_.Active(); }
+
     [[nodiscard]] bool IsOpen() const noexcept {
         return handle_ != INVALID_HANDLE_VALUE;
     }
@@ -331,7 +359,7 @@ public:
     [[nodiscard]] dfgt::ipc::control::Status Status() const noexcept {
         dfgt::ipc::control::Status status{};
         status.connected = IsOpen() ? 1u : 0u;
-        status.rangeDegrees = rangeDegrees_;
+        status.rangeDegrees = steering_.Degrees();
         status.overallGain = overallGain_;
         status.boundaryForce = boundaryForce_;
         wcsncpy_s(
@@ -342,10 +370,6 @@ public:
     }
 
 private:
-    static bool ValidGain(std::int32_t value) noexcept {
-        return value >= 0 && value <= 10000;
-    }
-
     static std::int32_t ScaleGain(
         std::int32_t value,
         std::int32_t gain) noexcept {
@@ -353,12 +377,6 @@ private:
         return static_cast<std::int32_t>(
             static_cast<std::int64_t>(bounded) * gain / 10000);
     }
-    HRESULT RestoreBaseConstant() noexcept {
-        return baseConstant_ == 0
-            ? Send(dfgt::reports::StopSlotOne())
-            : Send(dfgt::reports::Constant(baseConstant_));
-    }
-
     HRESULT BeginRead() noexcept {
         if (readHandle_ == INVALID_HANDLE_VALUE || readEvent_ == nullptr) {
             return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
@@ -399,27 +417,34 @@ private:
         // stops, range-lock transitions, conditions and failed transfers.
         constantCache_.Invalidate();
         if (handle_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        if (noForceOutput_ && !dfgt::safety::AllowedWithoutForce(report))
+            return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+        // No fallback or automatic retry of an uncertain experimental write.
+        if (labOverlappedOutput_)
+            return labOutput_.Send(handle_, report, kLabOutputTimeoutMs);
+        SetLastError(ERROR_SUCCESS);
         if (HidD_SetOutputReport(
                 handle_,
                 const_cast<std::uint8_t*>(report.data()),
                 static_cast<ULONG>(report.size()))) {
             return S_OK;
         }
-        DWORD written = 0;
-        if (WriteFile(
-                handle_,
-                report.data(),
-                static_cast<DWORD>(report.size()),
-                &written,
-                nullptr) &&
-            written == report.size()) {
-            return S_OK;
-        }
-        return HRESULT_FROM_WIN32(GetLastError());
+        return dfgt::safety::AfterReportFailure(GetLastError(), [&]() noexcept {
+            DWORD written = 0;
+            const BOOL success = WriteFile(
+                handle_, report.data(), static_cast<DWORD>(report.size()),
+                &written, nullptr);
+            const DWORD error = success ? ERROR_SUCCESS : GetLastError();
+            return dfgt::safety::ExactWriteResult(
+                success, written, static_cast<DWORD>(report.size()), error);
+        });
     }
 
     dfgt::reports::ConstantReportCache constantCache_;
     bool deduplicateConstant_{false};
+    bool noForceOutput_{false};
+    bool labOverlappedOutput_{false};
+    dfgt::hid::OverlappedOutput labOutput_;
     HANDLE handle_{INVALID_HANDLE_VALUE};
     HANDLE readHandle_{INVALID_HANDLE_VALUE};
     HANDLE readEvent_{nullptr};
@@ -428,9 +453,7 @@ private:
     std::array<std::uint8_t, 64> readBuffer_{};
     DWORD inputReportBytes_{0};
     bool readPending_{false};
-    std::int32_t rangeDegrees_{900};
-    std::int32_t baseConstant_{0};
-    std::int32_t rangeLockState_{0};
+    dfgt::reports::SteeringRange steering_;
     std::int32_t overallGain_{10000};
     std::int32_t boundaryForce_{kRangeLockMagnitude};
     std::int32_t springGain_{10000};
@@ -446,24 +469,71 @@ struct BrokerState final {
     std::mutex mutex;
     HidDevice device;
     bool ffbClientConnected{false};
+    // Only the FFB session writes forceActive, under mutex. The control
+    // thread reads it under the same lock before changing device gains.
+    bool forceActive{};
+    bool sessionRevoked{};
     bool controlClientConnected{false};
+    bool parked{false};
+    bool nativeSwitchAttempted{false};
     std::uint32_t failSafeCount{0};
     HRESULT lastResult{S_OK};
+    // Sticky for this broker process, protected by mutex.
+    HRESULT faultLatch{S_OK};
 };
+
+template<class State>
+void LatchFailureLocked(State& state, HRESULT result) noexcept {
+    if (FAILED(result) && SUCCEEDED(state.faultLatch))
+        state.faultLatch = result;
+}
+
+template<class State>
+struct CleanupResults {
+    HRESULT stop{S_OK};
+    HRESULT range{S_OK};
+};
+
+template<class State>
+CleanupResults<State> CleanupSessionLocked(State& state, HRESULT original = S_OK) noexcept {
+    CleanupResults<State> cleanup;
+    cleanup.stop = state.device.StopAll();
+    state.ffbClientConnected = false;
+    state.forceActive = false;
+    state.sessionRevoked = false;
+    ++state.failSafeCount;
+    if (!state.controlClientConnected && state.device.IsOpen())
+        cleanup.range = state.device.SetRange(900);
+    LatchFailureLocked(state, cleanup.stop);
+    LatchFailureLocked(state, cleanup.range);
+    state.lastResult = FAILED(cleanup.stop) ? cleanup.stop :
+        (FAILED(cleanup.range) ? cleanup.range : original);
+    return cleanup;
+}
 
 // Maintenance is independent of message arrival. Expired force leases
 // disconnect rather than replaying a message that raced with cancellation.
-DWORD CheckClientSafety(BrokerState& state, bool forceActive,
+template<class State>
+DWORD CheckClientSafety(State& state, bool forceActive,
                         ULONGLONG leaseDeadline) noexcept {
     {
         std::scoped_lock lock(state.mutex);
         // Check the lease after obtaining the device lock, before maintenance
         // can issue a range-lock force report.
+        if (FAILED(state.faultLatch))
+            return forceActive ? ERROR_OPERATION_ABORTED : ERROR_SUCCESS;
+        if (state.sessionRevoked) return ERROR_OPERATION_ABORTED;
         if (forceActive && GetTickCount64() >= leaseDeadline)
             return ERROR_TIMEOUT;
-        const auto result = state.device.PollRangeLock();
+        // A connected pipe alone is not an open game session. In particular
+        // a Close response must never re-engage boundary force after StopAll.
+        // StopAll and Constant(0,0) disarm the lease even while a game
+        // remains connected. Continue reading, but never regenerate force.
+        const auto result = state.device.PollRangeLock(
+            state.ffbClientConnected && forceActive ? leaseDeadline : 0);
         if (FAILED(result)) {
             state.lastResult = result;
+            LatchFailureLocked(state, result);
             return ERROR_DEVICE_NOT_CONNECTED;
         }
     }
@@ -472,24 +542,36 @@ DWORD CheckClientSafety(BrokerState& state, bool forceActive,
     return ERROR_SUCCESS;
 }
 
+template<class State>
 DWORD ReadMessageWithTimeout(
-    HANDLE pipe,
+    dfgt::pipe::Operation& operation, HANDLE pipe,
     dfgt::ipc::Message& message,
     bool forceActive,
     ULONGLONG leaseDeadline,
-    BrokerState& state) {
-    dfgt::pipe::Operation operation;
+    State& state) {
     return operation.Transfer(pipe, false, &message,
         static_cast<DWORD>(sizeof(message)),
         [&]() noexcept { return CheckClientSafety(state, forceActive, leaseDeadline); });
 }
 
+// A logical condition command can occupy a hardware slot even at zero
+// gain. Treat every condition as an activation, matching forceActive.
+bool StartsForceLease(const dfgt::ipc::Message& message) noexcept {
+    using dfgt::ipc::Command;
+    return (message.command == Command::Constant &&
+            (message.value != 0 || message.auxiliary != 0)) ||
+        message.command == Command::Spring ||
+        message.command == Command::Damper ||
+        message.command == Command::Friction;
+}
+
+template<class State>
 HRESULT ProcessMessage(
     const dfgt::ipc::Message& message,
-    BrokerState& state,
+    State& state,
     bool& opened,
-    bool& forceActive,
-    bool suppressForceWrites) {
+    bool suppressForceWrites,
+    ULONGLONG leaseDeadline) {
     using dfgt::ipc::Command;
     if (message.magic != dfgt::ipc::Magic ||
         message.version != dfgt::ipc::Version ||
@@ -497,20 +579,38 @@ HRESULT ProcessMessage(
         return E_INVALIDARG;
     }
 
+    // The guard and every device operation share the same lock, including
+    // the control endpoint; a concurrent emergency stop cannot be bypassed.
+    std::scoped_lock lock(state.mutex);
+    if (FAILED(state.faultLatch) &&
+        message.command != Command::StopAll && message.command != Command::Close)
+        return state.faultLatch;
+    if (state.sessionRevoked && message.command != Command::StopAll &&
+        message.command != Command::Close) return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+    // The control thread can hold the device lock past the read check.
+    // Reject late output before dispatch. Cleanup remains unconditional.
+    auto& forceActive = state.forceActive;
+    if ((forceActive || StartsForceLease(message)) &&
+        message.command != Command::StopAll && message.command != Command::Close &&
+        GetTickCount64() >= leaseDeadline) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     switch (message.command) {
     case Command::Open: {
+        // A second Open must not clear an already active force lease.
+        if (opened) return E_INVALIDARG;
+        if (state.parked) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
         if (message.devicePath[dfgt::ipc::DevicePathCharacters - 1] != L'\0') {
             return E_INVALIDARG;
         }
-        std::scoped_lock lock(state.mutex);
         auto result = S_OK;
         if (!state.device.IsOpen()) {
             result = state.device.Open(message.devicePath);
+            // Open can fail during its initial stop, leaving a valid handle.
+            if (state.device.IsOpen()) LatchFailureLocked(state, result);
         }
         opened = SUCCEEDED(result);
         state.ffbClientConnected = opened;
         state.lastResult = result;
-        forceActive = false;
+        forceActive = FAILED(result) && state.device.IsOpen();
         return result;
     }
     case Command::Constant:
@@ -519,28 +619,35 @@ HRESULT ProcessMessage(
             message.value != 0 || message.auxiliary != 0;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = forceActive
                 ? state.device.Constant(
                     message.value,
                     message.auxiliary)
                 : state.device.StopAll();
+            if (FAILED(result)) forceActive = true;
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
     case Command::StopAll:
-        forceActive = false;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.StopAll();
+            // A failed stop leaves the physical force state uncertain.
+            // Keep the lease armed so the watchdog can retry cleanup.
+            forceActive = FAILED(result);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
     case Command::SetRange:
         if (!opened) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         {
-            std::scoped_lock lock(state.mutex);
+            if (!dfgt::reports::SteeringRange::ValidDegrees(message.value)) return E_INVALIDARG;
             const auto result = state.device.SetRange(message.value);
+            if (FAILED(result)) {
+                LatchFailureLocked(state, result);
+                forceActive = true; // output state is uncertain; force cleanup
+            }
             state.lastResult = result;
             return result;
         }
@@ -549,7 +656,6 @@ HRESULT ProcessMessage(
         forceActive = true;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.Spring(
             message.value,
             message.auxiliary,
@@ -557,6 +663,7 @@ HRESULT ProcessMessage(
             message.value4,
             message.value5,
             message.value6);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -565,12 +672,12 @@ HRESULT ProcessMessage(
         forceActive = true;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.Damper(
             message.value,
             message.auxiliary,
             message.value5,
             message.value6);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -579,12 +686,12 @@ HRESULT ProcessMessage(
         forceActive = true;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.Friction(
             message.value,
             message.auxiliary,
             message.value5,
             message.value6);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -594,27 +701,31 @@ HRESULT ProcessMessage(
         forceActive = false;
         opened = false;
         {
-            std::scoped_lock lock(state.mutex);
             state.ffbClientConnected = false;
-            const auto result = state.device.StopAll();
-            state.lastResult = result;
-            if (!state.controlClientConnected) {
-                state.device.SetRange(900);
+            state.sessionRevoked = false;
+            auto result = state.device.StopAll();
+            if (!state.controlClientConnected && state.device.IsOpen()) {
+                const auto rangeResult = state.device.SetRange(900);
+                if (SUCCEEDED(result) && FAILED(rangeResult)) result = rangeResult;
             }
+            LatchFailureLocked(state, result);
+            state.lastResult = result;
+            forceActive = FAILED(result);
+            return result;
         }
-        return S_OK;
     default:
         return E_INVALIDARG;
     }
 }
 
-DWORD WriteResponse(HANDLE pipe, std::uint32_t sequence, HRESULT result,
-                    BrokerState& state, bool forceActive, ULONGLONG leaseDeadline) {
+template<class State>
+DWORD WriteResponse(dfgt::pipe::Operation& operation, HANDLE pipe,
+                    std::uint32_t sequence, HRESULT result,
+                    State& state, bool forceActive, ULONGLONG leaseDeadline) {
     dfgt::ipc::Response response{};
     response.sequence = sequence;
     response.result = result;
     const auto responseDeadline = GetTickCount64() + kReadTimeoutMs;
-    dfgt::pipe::Operation operation;
     return operation.Transfer(pipe, true, &response,
         static_cast<DWORD>(sizeof(response)), [&]() noexcept -> DWORD {
             const auto safety = CheckClientSafety(state, forceActive, leaseDeadline);
@@ -682,7 +793,8 @@ SECURITY_ATTRIBUTES MakePipeSecurity(PSECURITY_DESCRIPTOR& descriptor) {
 // processing commands. Report on session exit, after normal stop handling.
 class SessionTiming final {
 public:
-    SessionTiming() noexcept {
+    explicit SessionTiming(bool noForce, bool overlapped = false) noexcept
+        : noForce_(noForce), overlapped_(overlapped) {
         LARGE_INTEGER frequency{};
         if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
             frequency_ = frequency.QuadPart;
@@ -692,29 +804,38 @@ public:
         LARGE_INTEGER counter{};
         return QueryPerformanceCounter(&counter) ? counter.QuadPart : -1;
     }
-    static bool IsForceCommand(dfgt::ipc::Command command) noexcept {
+    static bool IsMeasuredCommand(dfgt::ipc::Command command) noexcept {
         using dfgt::ipc::Command;
         return command == Command::Constant || command == Command::Spring ||
-            command == Command::Damper || command == Command::Friction;
+            command == Command::Damper || command == Command::Friction ||
+            command == Command::StopAll;
     }
-    void Record(std::int64_t start, std::int64_t processed,
-                std::int64_t acknowledged) noexcept {
-        // Keep both distributions paired, even on a clock failure.
+    void Record(dfgt::ipc::Command command, std::int64_t start,
+                std::int64_t processed, std::int64_t acknowledged) noexcept {
+        const bool stop = command == dfgt::ipc::Command::StopAll;
+        auto& processing = stop ? stopProcessing_ : processing_;
+        auto& total = stop ? stopTotal_ : total_;
+        // Keep each pair of distributions aligned, even on a clock failure.
         if (start < 0 || processed < start || acknowledged < processed) {
-            processing_.Add(-1, -1);
-            total_.Add(-1, -1);
+            processing.Add(-1, -1);
+            total.Add(-1, -1);
             return;
         }
-        processing_.Add(start, processed);
-        total_.Add(start, acknowledged);
+        processing.Add(start, processed);
+        total.Add(start, acknowledged);
     }
     ~SessionTiming() {
         if (!Valid()) return;
         std::wcout << L"{\"event\":\"broker-timing-summary\","
                       L"\"frequencyHz\":" << frequency_
-                   << L",\"sampleLimit\":4096";
+                   << L",\"sampleLimit\":4096"
+                   << L",\"forceWritesSuppressed\":" << (noForce_ ? L"true" : L"false");
+        std::wcout << L",\"outputTransport\":\""
+            << (overlapped_ ? L"overlapped-writefile" : L"synchronous") << L"\"";
         Print(L"processingTicks", processing_.Finish());
         Print(L"throughAckTicks", total_.Finish());
+        Print(L"stopProcessingTicks", stopProcessing_.Finish());
+        Print(L"stopThroughAckTicks", stopTotal_.Finish());
         std::wcout << L"}\n" << std::flush;
     }
 private:
@@ -728,27 +849,35 @@ private:
                    << L",\"max\":" << stats.maximum << L"}";
     }
     std::int64_t frequency_{};
+    bool noForce_{};
+    bool overlapped_{};
     dfgt::timing::Samples<4096> processing_;
     dfgt::timing::Samples<4096> total_;
+    dfgt::timing::Samples<4096> stopProcessing_;
+    dfgt::timing::Samples<4096> stopTotal_;
 };
 
+template<class State>
 int RunClient(
     HANDLE pipe,
-    BrokerState& state,
+    State& state,
     bool diagnostics,
     bool suppressForceWrites,
     bool measureTiming,
-    bool watchdogTest) {
+    bool watchdogTest,
+    bool overlappedOutput = false) {
     std::unique_ptr<SessionTiming> timing;
     if (measureTiming) {
-        timing.reset(new (std::nothrow) SessionTiming);
+        timing.reset(new (std::nothrow) SessionTiming(suppressForceWrites, overlappedOutput));
         if (!timing || !timing->Valid()) {
             timing.reset();
             std::wcerr << L"Timing capture unavailable.\n";
         }
     }
+    // The session has one sequential, fully drained transfer at a time.
+    dfgt::pipe::Operation operation;
     bool opened = false;
-    bool forceActive = false;
+    const auto& forceActive = state.forceActive;
     std::uint64_t messageCount = 0;
     std::uint64_t constantCount = 0;
     std::uint64_t nonzeroConstantCount = 0;
@@ -759,35 +888,40 @@ int RunClient(
     for (;;) {
         dfgt::ipc::Message message{};
         const auto readStatus = ReadMessageWithTimeout(
-            pipe, message, forceActive, leaseDeadline, state);
+            operation, pipe, message, forceActive, leaseDeadline, state);
         if (readStatus != ERROR_SUCCESS) {
             const auto cleanupStart = GetTickCount64();
+            const bool wasActive = forceActive;
             HRESULT result = S_OK;
             HRESULT rangeResult = S_OK;
             {
                 std::scoped_lock lock(state.mutex);
-                result = state.device.StopAll();
-                state.ffbClientConnected = false;
-                state.lastResult = result;
-                ++state.failSafeCount;
-                if (!state.controlClientConnected) {
-                    rangeResult = state.device.SetRange(900);
-                }
+                const auto cleanup = CleanupSessionLocked(state);
+                result = cleanup.stop;
+                rangeResult = cleanup.range;
             }
             std::wcout
                 << L"{\"event\":\"client-disconnect-stop-all\",\"reason\":"
                 << readStatus << L",\"tickMs\":" << GetTickCount64()
                 << L",\"cleanupStartTickMs\":" << cleanupStart
-                << L",\"forceWasActive\":" << (forceActive ? L"true" : L"false")
+                << L",\"forceWasActive\":" << (wasActive ? L"true" : L"false")
                 << L",\"result\":" << result
                 << L",\"rangeResult\":" << rangeResult << L"}\n"
                 << std::flush;
             return 0;
         }
-        const bool capture = timing && SessionTiming::IsForceCommand(message.command);
+        const bool capture = timing && SessionTiming::IsMeasuredCommand(message.command);
         const auto started = capture ? SessionTiming::Now() : -1;
         const bool previouslyActive = forceActive;
-        const auto commandStartTick = diagnostics ? GetTickCount64() : 0;
+        const bool activates = StartsForceLease(message);
+        // Idle sessions may legitimately wait for hours. Start a fresh
+        // activation budget when an actual force request has been read,
+        // before waiting for the device lock or entering HID dispatch.
+        // An already active session must retain its existing deadline.
+        const auto receivedTick = GetTickCount64();
+        const auto dispatchDeadline = !previouslyActive && activates
+            ? receivedTick + kReadTimeoutMs : leaseDeadline;
+        const auto commandStartTick = diagnostics ? receivedTick : 0;
         // The isolated lab pipe cannot accept range changes or condition
         // effects. Its constant requests update lease state, never motor force.
         using dfgt::ipc::Command;
@@ -800,18 +934,52 @@ int RunClient(
              message.auxiliary == 0 &&
              (message.value == 0 || message.value == 500));
         const auto result = allowed
-            ? ProcessMessage(message, state, opened, forceActive, suppressForceWrites)
+            ? ProcessMessage(message, state, opened, suppressForceWrites, dispatchDeadline)
             : E_INVALIDARG;
         const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
-        // A slow HID operation must not silently renew an already expired
-        // active lease. This cannot interrupt the HID call itself.
-        if (previouslyActive && GetTickCount64() >= leaseDeadline) {
+        // A failed motor/stop operation may have partially reached the device.
+        // Do not allow this session to renew the lease or send another effect.
+        if (FAILED(result) && (forceActive || message.command == Command::Close ||
+                (activates && result == HRESULT_FROM_WIN32(ERROR_TIMEOUT)))) {
+            HRESULT stopResult = S_OK;
+            HRESULT rangeResult = S_OK;
+            {
+                std::scoped_lock lock(state.mutex);
+                const auto cleanup = CleanupSessionLocked(state, result);
+                stopResult = cleanup.stop;
+                rangeResult = cleanup.range;
+            }
+            std::wcout << L"{\"event\":\"command-failure-cleanup\",\"sequence\":"
+                << message.sequence << L",\"commandResult\":" << result
+                << L",\"stopResult\":" << stopResult
+                << L",\"rangeResult\":" << rangeResult << L"}\n" << std::flush;
+            // Deliver the original failure if possible, with a bounded pipe
+            // write and no further HID maintenance before disconnecting.
+            dfgt::ipc::Response response{};
+            response.sequence = message.sequence;
+            response.result = result;
+            const auto deadline = GetTickCount64() + kReadTimeoutMs;
+            const auto writeStatus = operation.Transfer(pipe, true, &response,
+                static_cast<DWORD>(sizeof(response)), [&]() noexcept -> DWORD {
+                    return GetTickCount64() >= deadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
+                });
+            if (diagnostics)
+                std::wcout << L"{\"event\":\"failure-response-status\",\"win32\":"
+                    << writeStatus << L"}\n" << std::flush;
+            return 0;
+        }
+        // A slow HID operation must not silently renew an expired lease
+        // or grant a late first activation a full new lease. This cannot
+        // interrupt a synchronous HID call; cleanup starts on its return.
+        if ((previouslyActive || (activates && forceActive)) &&
+                GetTickCount64() >= dispatchDeadline) {
             std::scoped_lock lock(state.mutex);
-            state.lastResult = state.device.StopAll();
-            state.ffbClientConnected = false;
-            ++state.failSafeCount;
-            if (!state.controlClientConnected) state.device.SetRange(900);
+            CleanupSessionLocked(state, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            std::wcout << L"{\"event\":\"dispatch-deadline-expired\",\"sequence\":"
+                << message.sequence << L",\"firstActivation\":"
+                << (!previouslyActive && activates ? L"true" : L"false")
+                << L"}\n" << std::flush;
             return 0;
         }
         if (diagnostics &&
@@ -853,7 +1021,7 @@ int RunClient(
             leaseDeadline = GetTickCount64() + kReadTimeoutMs;
         }
         const auto writeStatus = WriteResponse(
-            pipe, message.sequence, result, state, forceActive, leaseDeadline);
+            operation, pipe, message.sequence, result, state, forceActive, leaseDeadline);
         if (diagnostics) {
             std::wcout << L"{\"event\":\"response-status\",\"sequence\":"
                 << message.sequence << L",\"win32\":" << writeStatus
@@ -866,10 +1034,7 @@ int RunClient(
                 << message.sequence << L",\"win32\":" << writeStatus
                 << L",\"lastDeviceResult\":" << state.lastResult
                 << L"}\n" << std::flush;
-            state.lastResult = state.device.StopAll();
-            state.ffbClientConnected = false;
-            ++state.failSafeCount;
-            if (!state.controlClientConnected) state.device.SetRange(900);
+            CleanupSessionLocked(state);
             if (diagnostics) {
                 std::wcout << L"{\"event\":\"response-failure-cleanup\",\"stopResult\":"
                     << state.lastResult << L"}\n" << std::flush;
@@ -877,9 +1042,9 @@ int RunClient(
             return 0;
         }
         if (capture && SUCCEEDED(result))
-            timing->Record(started, processed, SessionTiming::Now());
+            timing->Record(message.command, started, processed, SessionTiming::Now());
         if (message.command == dfgt::ipc::Command::Close) {
-            if (diagnostics) {
+            if (diagnostics || measureTiming) {
                 std::wcout
                     << L"{\"event\":\"client-summary\",\"messages\":"
                     << messageCount
@@ -897,7 +1062,8 @@ int RunClient(
     }
 }
 
-dfgt::ipc::control::Status SnapshotStatus(BrokerState& state) {
+template<class State>
+dfgt::ipc::control::Status SnapshotStatus(State& state) {
     std::scoped_lock lock(state.mutex);
     auto status = state.device.Status();
     status.ffbClientConnected =
@@ -905,8 +1071,8 @@ dfgt::ipc::control::Status SnapshotStatus(BrokerState& state) {
     status.controlClientConnected =
         state.controlClientConnected ? 1u : 0u;
     status.failSafeCount = state.failSafeCount;
-    status.lastResult = state.lastResult;
-    if (FAILED(state.lastResult)) {
+    status.lastResult = FAILED(state.faultLatch) ? state.faultLatch : state.lastResult;
+    if (FAILED(status.lastResult)) {
         status.state = dfgt::ipc::control::DeviceState::Faulted;
     } else if (!status.connected) {
         status.state = dfgt::ipc::control::DeviceState::Disconnected;
@@ -920,9 +1086,10 @@ dfgt::ipc::control::Status SnapshotStatus(BrokerState& state) {
     return status;
 }
 
+template<class State>
 HRESULT ProcessControlRequest(
     const dfgt::ipc::control::Request& request,
-    BrokerState& state) {
+    State& state) {
     using dfgt::ipc::control::Command;
     if (request.magic != dfgt::ipc::control::Magic ||
         request.version != dfgt::ipc::control::Version ||
@@ -932,29 +1099,105 @@ HRESULT ProcessControlRequest(
 
     std::scoped_lock lock(state.mutex);
     HRESULT result = S_OK;
+    if (FAILED(state.faultLatch) &&
+        request.command != Command::Ping && request.command != Command::GetStatus &&
+        request.command != Command::EmergencyStop)
+        return state.faultLatch;
     switch (request.command) {
     case Command::Ping:
+        break;
     case Command::GetStatus:
+        // An open HANDLE can outlive USB removal. While no game owns the
+        // device, drain/check input on the existing control poll, without
+        // generating range-lock force. The FFB loop owns active maintenance.
+        if (SUCCEEDED(state.faultLatch) && state.device.IsOpen() &&
+            !state.ffbClientConnected) {
+            const auto health = state.device.PollRangeLock(0);
+            if (FAILED(health)) {
+                LatchFailureLocked(state, health);
+                LatchFailureLocked(state, state.device.StopAll());
+                ++state.failSafeCount;
+                // The status query itself succeeded; SnapshotStatus exposes
+                // the sticky fault. Never re-open a stale handle automatically.
+            }
+        }
         break;
     case Command::AttachDevice:
         if (request.devicePath[
-                dfgt::ipc::DevicePathCharacters - 1] != L'\0') {
+                dfgt::ipc::DevicePathCharacters - 1] != L'\0' ||
+                request.devicePath[0] == L'\0') {
             result = E_INVALIDARG;
         } else if (!state.device.IsOpen()) {
             result = state.device.Open(request.devicePath);
+            if (FAILED(result) && state.device.IsOpen()) {
+                LatchFailureLocked(state, result);
+                LatchFailureLocked(state, state.device.StopAll());
+            }
+            if (SUCCEEDED(result)) state.parked = false;
         }
         break;
+    case Command::InitializeNative:
+        if (!state.device.NativeSwitchAllowed())
+            return E_ACCESSDENIED;
+        if (state.ffbClientConnected || state.device.IsOpen())
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        if (state.nativeSwitchAttempted)
+            return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+        if (request.devicePath[0] == L'\0' ||
+            request.devicePath[dfgt::ipc::DevicePathCharacters - 1] != L'\0')
+            return E_INVALIDARG;
+        state.nativeSwitchAttempted = true;
+        result = state.device.InitializeNative(request.devicePath);
+        if (FAILED(result)) {
+            LatchFailureLocked(state, result);
+            if (state.device.IsOpen()) LatchFailureLocked(state, state.device.StopAll());
+        } else {
+            state.parked = false;
+        }
+        break;
+    case Command::ParkWheel:
+        // Refuse rather than interfere with a game. On success no game may
+        // re-open the wheel until an explicit control attachment succeeds.
+        if (state.ffbClientConnected)
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        state.parked = true;
+        result = state.device.Close();
+        LatchFailureLocked(state, result);
+        break;
     case Command::ApplyProfile:
+        if (state.parked) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        if (!ValidProfile(request.profile)) return E_INVALIDARG;
+        // Never acknowledge new gains while earlier reports remain in use.
+        // Busy is a pre-write refusal. Do not retry an uncertain HID failure.
+        if (state.forceActive || state.sessionRevoked || state.device.RangeForceActive())
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
         result = state.device.ApplyProfile(request.profile);
+        // Even ERROR_INVALID_PARAMETER is an output failure after validation.
+        if (FAILED(result) && state.device.IsOpen()) {
+            LatchFailureLocked(state, result);
+            LatchFailureLocked(state, state.device.StopAll());
+        }
         break;
     case Command::EmergencyStop:
         result = state.device.StopAll();
+        LatchFailureLocked(state, FAILED(result) ? result :
+            HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED));
         ++state.failSafeCount;
         break;
     case Command::DetachDevice:
-        state.device.StopAll();
-        state.device.SetRange(900);
-        if (!state.ffbClientConnected) state.device.Close();
+        // A successful stop invalidates the client's cached slot ownership.
+        // Require a fresh session before accepting further force commands.
+        if (state.ffbClientConnected) state.sessionRevoked = true;
+        result = state.device.StopAll();
+        LatchFailureLocked(state, result);
+        if (SUCCEEDED(result) && state.device.IsOpen()) {
+            result = state.device.SetRange(900);
+            LatchFailureLocked(state, result);
+        }
+        if (SUCCEEDED(result) && !state.ffbClientConnected) {
+            result = state.device.Close();
+            LatchFailureLocked(state, result);
+        }
         break;
     default:
         result = E_INVALIDARG;
@@ -1032,8 +1275,11 @@ void RunControlServer(
                        L"\"sequence\":" << request.sequence
                     << L",\"command\":"
                     << static_cast<std::uint32_t>(request.command)
-                    << L",\"result\":" << result << L"}\n"
-                    << std::flush;
+                    << L",\"result\":" << result
+                    << L",\"deviceState\":" << static_cast<std::uint32_t>(response.status.state)
+                    << L",\"lastResult\":" << response.status.lastResult
+                    << L",\"connected\":" << response.status.connected
+                    << L"}\n" << std::flush;
             }
         }
 
@@ -1049,23 +1295,32 @@ void RunControlServer(
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    const bool watchdogTest =
-        argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-test") == 0;
+    const bool timingOverlapped =
+        argc == 2 && wcscmp(argv[1], L"--timing-no-force-overlapped") == 0;
+    const bool watchdogOverlapped =
+        argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-overlapped") == 0;
+    const bool labOverlappedOutput = watchdogOverlapped || timingOverlapped;
+    const bool watchdogTest = watchdogOverlapped ||
+        (argc == 2 && wcscmp(argv[1], L"--diagnostics-watchdog-test") == 0);
     const bool diagnostics = watchdogTest ||
         (argc == 2 &&
         (wcscmp(argv[1], L"--diagnostics") == 0 ||
          wcscmp(argv[1], L"--diagnostics-no-force") == 0));
-    const bool suppressForceWrites = watchdogTest ||
+    const bool timingLab = timingOverlapped ||
+        (argc == 2 && wcscmp(argv[1], L"--timing-no-force") == 0);
+    const bool suppressForceWrites = watchdogTest || timingLab ||
         (argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0);
-    const bool measureTiming =
-        argc == 2 && wcscmp(argv[1], L"--timing") == 0;
+    const bool measureTiming = timingLab ||
+        (argc == 2 && wcscmp(argv[1], L"--timing") == 0);
     const bool deduplicateConstant =
         argc == 2 && wcscmp(argv[1], L"--experimental-constant-dedup") == 0;
     if (argc > 2 || (argc == 2 && !diagnostics && !measureTiming && !deduplicateConstant)) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
-               L"[--diagnostics|--diagnostics-no-force|--timing|"
-               L"--experimental-constant-dedup|--diagnostics-watchdog-test]\n";
+               L"[--diagnostics|--diagnostics-no-force|--timing|--timing-no-force|"
+               L"--timing-no-force-overlapped|"
+               L"--experimental-constant-dedup|--diagnostics-watchdog-test|"
+               L"--diagnostics-watchdog-overlapped]\n";
         return 2;
     }
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -1078,8 +1333,14 @@ int wmain(int argc, wchar_t** argv) {
 
     BrokerState state;
     state.device.EnableConstantDedup(deduplicateConstant);
+    state.device.EnableNoForceOutput(suppressForceWrites);
+    state.device.EnableLabOverlappedOutput(labOverlappedOutput);
+    if (labOverlappedOutput)
+        std::wcout << L"{\"event\":\"lab-output-transport\",\"transport\":"
+                      L"\"overlapped-writefile\",\"cancelAfterMs\":"
+                   << kLabOutputTimeoutMs << L",\"noForce\":true}\n" << std::flush;
     std::jthread controlThread;
-    if (!watchdogTest) {
+    if (!watchdogTest && !timingLab) {
         controlThread = std::jthread(
             [&state, security, diagnostics](std::stop_token stop) {
                 RunControlServer(state, security, diagnostics, stop);
@@ -1087,7 +1348,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (;;) {
         const auto pipe = CreateNamedPipeW(
-            watchdogTest ? dfgt::ipc::WatchdogTestPipeName : dfgt::ipc::PipeName,
+            timingLab ? dfgt::ipc::TimingTestPipeName :
+                (watchdogTest ? dfgt::ipc::WatchdogTestPipeName : dfgt::ipc::PipeName),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
@@ -1101,6 +1363,9 @@ int wmain(int argc, wchar_t** argv) {
             return 11;
         }
 
+        if (timingLab)
+            std::wcout << L"{\"event\":\"timing-lab-ready\",\"forceWritesSuppressed\":true,"
+                          L"\"controlEndpoint\":false}\n" << std::flush;
         dfgt::pipe::Operation connection;
         const auto connectResult = connection.Connect(pipe);
         if (diagnostics) {
@@ -1114,7 +1379,8 @@ int wmain(int argc, wchar_t** argv) {
                 diagnostics,
                 suppressForceWrites,
                 measureTiming,
-                watchdogTest);
+                watchdogTest || timingLab,
+                labOverlappedOutput);
         }
         const BOOL disconnected = DisconnectNamedPipe(pipe);
         const DWORD disconnectError = disconnected ? ERROR_SUCCESS : GetLastError();

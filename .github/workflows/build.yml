@@ -6,6 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Superseded PR revisions should not consume additional Windows runner time.
+# Push and manual runs remain independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

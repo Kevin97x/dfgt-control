@@ -3,6 +3,7 @@
 #include <dinputd.h>
 
 #include <iostream>
+#include "EffectValidation.h"
 
 static constexpr GUID CLSID_DfgtDirectInputFfb{
     0x806a045d, 0xe7e8, 0x491e, {0xa6, 0x07, 0x31, 0x49, 0x5a, 0x7b, 0xf4, 0xa3}};
@@ -90,97 +91,18 @@ int wmain(int argc, wchar_t** argv) {
             std::wcerr << L"DeviceID(begin) failed: 0x" << std::hex << result << L"\n";
         }
         if (SUCCEEDED(result) && validateEffects) {
-            DWORD axis = DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(0);
-            LONG direction = 1;
-            DIEFFECT effect{};
-            effect.dwSize = sizeof(effect);
-            effect.dwFlags = DIEFF_OBJECTIDS | DIEFF_CARTESIAN;
-            effect.dwDuration = 250000;
-            effect.dwGain = 10000;
-            effect.cAxes = 1;
-            effect.rgdwAxes = &axis;
-            effect.rglDirection = &direction;
-            DWORD handle = 0;
-
-            DICONSTANTFORCE constant{500};
-            effect.cbTypeSpecificParams = sizeof(constant);
-            effect.lpvTypeSpecificParams = &constant;
-            if (SUCCEEDED(driver->DownloadEffect(1, 0, &handle, &effect, DIEP_NODOWNLOAD))) {
-                ++validatedEffects;
+            const auto validation = dfgt::tests::ValidateEffects(driver);
+            validatedEffects = validation.accepted;
+            rejectedInvalidPeriodic = validation.rejectedInvalidPeriodic;
+            rejectedInvalidCustom = validation.rejectedInvalidCustom;
+            if (validatedEffects != 12 || !rejectedInvalidPeriodic || !rejectedInvalidCustom) {
+                std::wcerr << L"Effect validation failed: accepted=" << validatedEffects
+                    << L", invalidPeriodicRejected=" << rejectedInvalidPeriodic
+                    << L", invalidCustomRejected=" << rejectedInvalidCustom << L"\n";
+                result = E_FAIL;
             }
-
-            DIRAMPFORCE ramp{-500, 500};
-            effect.cbTypeSpecificParams = sizeof(ramp);
-            effect.lpvTypeSpecificParams = &ramp;
-            if (SUCCEEDED(driver->DownloadEffect(1, 1, &handle, &effect, DIEP_NODOWNLOAD))) {
-                ++validatedEffects;
-            }
-
-            DIPERIODIC periodic{500, 0, 0, 100000};
-            effect.cbTypeSpecificParams = sizeof(periodic);
-            effect.lpvTypeSpecificParams = &periodic;
-            for (DWORD effectId = 2; effectId <= 6; ++effectId) {
-                if (SUCCEEDED(driver->DownloadEffect(
-                        1,
-                        effectId,
-                        &handle,
-                        &effect,
-                        DIEP_NODOWNLOAD))) {
-                    ++validatedEffects;
-                }
-            }
-            periodic.dwPeriod = 0;
-            rejectedInvalidPeriodic = FAILED(driver->DownloadEffect(
-                1,
-                3,
-                &handle,
-                &effect,
-                DIEP_NODOWNLOAD));
-
-            DICONDITION condition{};
-            condition.lPositiveCoefficient = 1000;
-            condition.lNegativeCoefficient = -1000;
-            condition.dwPositiveSaturation = 1000;
-            condition.dwNegativeSaturation = 1000;
-            effect.cbTypeSpecificParams = sizeof(condition);
-            effect.lpvTypeSpecificParams = &condition;
-            for (const DWORD effectId : {7UL, 8UL, 9UL, 10UL}) {
-                if (SUCCEEDED(driver->DownloadEffect(
-                        1,
-                        effectId,
-                        &handle,
-                        &effect,
-                        DIEP_NODOWNLOAD))) {
-                    ++validatedEffects;
-                }
-            }
-
-            LONG customSamples[]{-500, 0, 500, 0};
-            DICUSTOMFORCE custom{};
-            custom.cChannels = 1;
-            custom.dwSamplePeriod = 10000;
-            custom.cSamples = static_cast<DWORD>(std::size(customSamples));
-            custom.rglForceData = customSamples;
-            effect.dwSamplePeriod = custom.dwSamplePeriod;
-            effect.cbTypeSpecificParams = sizeof(custom);
-            effect.lpvTypeSpecificParams = &custom;
-            if (SUCCEEDED(driver->DownloadEffect(
-                    1,
-                    0x100,
-                    &handle,
-                    &effect,
-                    DIEP_NODOWNLOAD))) {
-                ++validatedEffects;
-            }
-            custom.cChannels = 2;
-            rejectedInvalidCustom = FAILED(driver->DownloadEffect(
-                1,
-                0x100,
-                &handle,
-                &effect,
-                DIEP_NODOWNLOAD));
-            driver->SendForceFeedbackCommand(1, DISFFC_STOPALL);
-            driver->DeviceID(0x0800, 1, FALSE, 0, &init);
+            checkCleanup(L"StopAll", driver->SendForceFeedbackCommand(1, DISFFC_STOPALL));
+            checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
         } else if (SUCCEEDED(result) && !openOnly) {
             DICONSTANTFORCE constant{};
             constant.lMagnitude = holdUntilKilled ? 1000 : 500;
@@ -220,8 +142,8 @@ int wmain(int argc, wchar_t** argv) {
             checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
             pulseCleanupMs = GetTickCount64() - cleanupTick;
         } else if (SUCCEEDED(result)) {
-            driver->SendForceFeedbackCommand(1, DISFFC_STOPALL);
-            driver->DeviceID(0x0800, 1, FALSE, 0, &init);
+            checkCleanup(L"StopAll", driver->SendForceFeedbackCommand(1, DISFFC_STOPALL));
+            checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
         }
         if (FAILED(result)) {
             std::wcerr << L"Hardware COM cycle failed: 0x" << std::hex << result << L"\n";

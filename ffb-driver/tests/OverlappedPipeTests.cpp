@@ -60,8 +60,8 @@ bool Run(unsigned scenario) {
         if (!WriteFile(client.get(), payload.data(), size, &written, nullptr) ||
             written != size) return false;
     }
-    dfgt::pipe::Operation read;
-    const auto status = read.Transfer(server.get(), false, &value,
+    dfgt::pipe::Operation transfer;
+    const auto status = transfer.Transfer(server.get(), false, &value,
         static_cast<DWORD>(sizeof(value)), check);
     if (scenario == 1) return status == ERROR_INVALID_DATA;
     if (scenario == 2) return status == ERROR_TIMEOUT && checks >= 3;
@@ -71,15 +71,21 @@ bool Run(unsigned scenario) {
     if (scenario == 6) return status == ERROR_MORE_DATA;
     if (scenario == 7) return status == ERROR_TIMEOUT && checks >= 2;
     if (status != ERROR_SUCCESS || value != 1234 || checks < 2) return false;
-    dfgt::pipe::Operation write;
-    const auto writeStatus = write.Transfer(server.get(), true, &value,
+    const auto writeStatus = transfer.Transfer(server.get(), true, &value,
         static_cast<DWORD>(sizeof(value)), check);
     if (scenario == 8) return writeStatus == ERROR_TIMEOUT && checks >= 4;
     if (writeStatus != ERROR_SUCCESS) return false;
     DWORD bytes = 0;
     DWORD response = 0;
-    return ReadFile(client.get(), &response, static_cast<DWORD>(sizeof(response)),
-        &bytes, nullptr) && bytes == sizeof(response) && response == value;
+    if (!ReadFile(client.get(), &response, static_cast<DWORD>(sizeof(response)),
+        &bytes, nullptr) || bytes != sizeof(response) || response != value) return false;
+    // A prior successful response must not complete the next pending read.
+    unsigned polls{};
+    const auto canceled = transfer.Transfer(server.get(), false, &value,
+        static_cast<DWORD>(sizeof(value)), [&]() -> DWORD {
+            return ++polls >= 3 ? ERROR_TIMEOUT : ERROR_SUCCESS;
+        });
+    return canceled == ERROR_TIMEOUT && polls == 3;
 }
 }
 int main() {

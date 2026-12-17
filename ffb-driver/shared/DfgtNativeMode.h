@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -32,6 +33,46 @@ constexpr Identity Classify(
     if ((revision & 0xFF00u) != 0x1300u)
         return Identity::Unrecognized;
     return Identity::CompatibilityCandidate;
+}
+
+// The only compatibility profile physically exercised so far. Keep this
+// deliberately narrower than Classify, which only identifies candidates.
+struct ReferenceProfile {
+    std::uint16_t vendor{}, product{}, revision{}, usagePage{}, usage{};
+    std::uint16_t inputBytes{}, outputBytes{}, featureBytes{};
+    std::uint16_t outputButtons{}, outputValues{};
+    bool plainInstance{}, reportIdZero{};
+};
+
+constexpr bool CanSwitchReference(const ReferenceProfile& p) noexcept {
+    return p.vendor == 0x046D && p.product == 0xC294 &&
+        p.revision == 0x1322 && p.usagePage == 1 && p.usage == 4 &&
+        p.inputBytes == 8 && p.outputBytes == 8 && p.featureBytes == 0 &&
+        p.outputButtons == 0 && p.outputValues == 1 &&
+        p.plainInstance && p.reportIdZero;
+}
+
+constexpr bool IsReferenceNative(const ReferenceProfile& p) noexcept {
+    return p.vendor == 0x046D && p.product == 0xC29A &&
+        p.revision == 0x1322 && p.usagePage == 1 && p.usage == 4 &&
+        p.inputBytes != 0 && p.outputBytes == 8 && p.plainInstance;
+}
+
+// Agent discovery is read-only. Native PID support does not require the
+// reference firmware revision; switching remains a separate lab operation.
+enum class DiscoveryDecision { Missing, NativeReady, SwitchCandidate, Ambiguous, Unsupported, Unavailable };
+
+constexpr DiscoveryDecision DecideDiscovery(std::size_t count,
+                                            const ReferenceProfile* p) noexcept {
+    if (count == 0) return DiscoveryDecision::Missing;
+    if (count != 1) return DiscoveryDecision::Ambiguous;
+    if (!p) return DiscoveryDecision::Unavailable;
+    if (p->vendor == 0x046D && p->product == 0xC29A &&
+        p->usagePage == 1 && (p->usage == 4 || p->usage == 5 || p->usage == 8) &&
+        p->inputBytes != 0 && p->inputBytes <= 64 && p->outputBytes == 8)
+        return DiscoveryDecision::NativeReady;
+    if (CanSwitchReference(*p)) return DiscoveryDecision::SwitchCandidate;
+    return DiscoveryDecision::Unsupported;
 }
 
 using SwitchReports = std::array<reports::OutputReport, 2>;

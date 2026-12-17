@@ -11,7 +11,9 @@
 
 #include "resource.h"
 #include "ControlClient.h"
+#include "BrokerSafetyGate.h"
 #include "DeviceDiscovery.h"
+#include <string_view>
 #include "ProfileStore.h"
 
 namespace {
@@ -23,6 +25,8 @@ constexpr UINT_PTR kMaintenanceTimer = 2;
 constexpr UINT kMenuOpen = 1001;
 constexpr UINT kMenuEmergencyStop = 1002;
 constexpr UINT kMenuExit = 1003;
+constexpr UINT kMenuPark = 1004;
+constexpr UINT kMenuReconnect = 1005;
 constexpr wchar_t kWindowClass[] = L"DfgtControl.Agent.Window";
 
 std::wstring ModuleDirectory() {
@@ -71,9 +75,7 @@ public:
     int Run(HINSTANCE instance) {
         instance_ = instance;
         if (!InitialiseWindow()) return 10;
-        if (!InitialiseControl()) {
-            UpdateTray(L"DFGT Control - broker unavailable");
-        }
+        InitialiseControl();
         hook_ = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -167,18 +169,110 @@ private:
         return true;
     }
 
+    void BlockAutomation(const wchar_t* message) {
+        safetyGate_.Block();
+        activeProfile_.clear();
+        UpdateTray(message);
+    }
+
     bool ConnectDevice() {
-        if (FAILED(EnsureBroker())) return false;
-        const auto path = dfgt::agent::FindDfgtDevicePath();
-        if (!path || FAILED(control_.AttachDevice(*path))) {
+        if (FAILED(EnsureBroker())) {
+            BlockAutomation(L"DFGT Control - broker unavailable; automation blocked");
+            return false;
+        }
+        dfgt::ipc::control::Status status{};
+        if (FAILED(control_.GetStatus(status)) ||
+            status.state == dfgt::ipc::control::DeviceState::Faulted ||
+            status.state == dfgt::ipc::control::DeviceState::FailSafe) {
+            BlockAutomation(L"DFGT Control - broker fault; automation blocked");
+            return false;
+        }
+        if (!safetyGate_.MarkReady()) return false;
+        return DiscoverAndAttach();
+    }
+
+    bool DiscoverAndAttach() {
+        using dfgt::native_mode::DiscoveryDecision;
+        auto discovery = dfgt::agent::DiscoverWheel();
+        switch (discovery.decision) {
+        case DiscoveryDecision::Missing:
             UpdateTray(L"DFGT Control - wheel disconnected");
             return true;
+        case DiscoveryDecision::SwitchCandidate: {
+            if (!labNativeSwitch_) {
+                UpdateTray(L"DFGT Control - compatibility mode; native mode required");
+                return true;
+            }
+            dfgt::ipc::control::Status status{};
+            if (FAILED(control_.GetStatus(status)) ||
+                status.state != dfgt::ipc::control::DeviceState::Disconnected ||
+                status.connected || status.ffbClientConnected ||
+                !safetyGate_.AllowNativeSwitch(true, true)) {
+                BlockAutomation(L"DFGT Control - native switch refused; automation blocked");
+                return false;
+            }
+            UpdateTray(L"DFGT Control - lab native switch in progress");
+            // Broker serializes verification, both reports and native open
+            // against its FFB endpoint. The agent no longer writes to HID.
+            if (FAILED(control_.InitializeNative(discovery.path))) {
+                BlockAutomation(L"DFGT Control - native initialization failed; automation blocked");
+                return false;
+            }
+            if (FAILED(control_.GetStatus(status)) || !status.connected ||
+                status.state == dfgt::ipc::control::DeviceState::Faulted ||
+                status.state == dfgt::ipc::control::DeviceState::FailSafe) {
+                BlockAutomation(L"DFGT Control - post-switch status failed; automation blocked");
+                return false;
+            }
+            attached_ = true;
+            ApplyForegroundProfile();
+            return safetyGate_.AllowsProfiles();
         }
-        ApplyProfile(profiles_.front());
-        return true;
+        case DiscoveryDecision::Ambiguous:
+            UpdateTray(L"DFGT Control - multiple wheel interfaces; not attached");
+            return true;
+        case DiscoveryDecision::Unsupported:
+            UpdateTray(L"DFGT Control - unsupported wheel profile");
+            return true;
+        case DiscoveryDecision::Unavailable:
+            UpdateTray(L"DFGT Control - wheel discovery unavailable");
+            return true;
+        case DiscoveryDecision::NativeReady:
+            break;
+        }
+        if (FAILED(control_.AttachDevice(discovery.path))) {
+            BlockAutomation(L"DFGT Control - attach failed; automation blocked");
+            return false;
+        }
+        attached_ = true;
+        ApplyForegroundProfile();
+        return safetyGate_.AllowsProfiles();
     }
 
     void MaintainConnectionAndProfiles() {
+        if (!safetyGate_.AllowsProfiles()) return;
+        dfgt::ipc::control::Status status{};
+        if (FAILED(control_.GetStatus(status))) {
+            control_.Close();
+            BlockAutomation(L"DFGT Control - broker lost; automatic restart blocked");
+            return;
+        }
+        if (status.state == dfgt::ipc::control::DeviceState::Faulted ||
+            status.state == dfgt::ipc::control::DeviceState::FailSafe) {
+            BlockAutomation(L"DFGT Control - broker fault; automation blocked");
+            return;
+        }
+        // Only wait for a first attachment. Never recover an established
+        // session automatically after the broker reports a disconnect.
+        if (attached_ && !status.connected) {
+            BlockAutomation(L"DFGT Control - wheel lost; automation blocked");
+            return;
+        }
+        if (paused_) return;
+        if (!attached_) {
+            DiscoverAndAttach();
+            if (!attached_ || !safetyGate_.AllowsProfiles()) return;
+        }
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
         if (GetFileAttributesExW(
                 store_.Path().c_str(),
@@ -190,19 +284,18 @@ private:
             ReloadProfiles()) {
             activeProfile_.clear();
             ApplyForegroundProfile();
-        }
-
-        dfgt::ipc::control::Status status{};
-        if (FAILED(control_.GetStatus(status))) {
-            control_.Close();
-            activeProfile_.clear();
-            ConnectDevice();
+        } else if (profileDeferred_) {
+            ApplyForegroundProfile();
         }
     }
 
     HRESULT EnsureBroker() {
+        if (!safetyGate_.BeginStartup())
+            return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
         auto result = control_.Connect();
         if (SUCCEEDED(result)) return result;
+        // Lab runs require a manually started broker; do not silently launch one.
+        if (labNativeSwitch_ || !safetyGate_.AllowLaunch(result)) return result;
         const auto broker =
             ModuleDirectory() + L"\\DfgtFfbBroker.exe";
         STARTUPINFOW startup{};
@@ -235,10 +328,15 @@ private:
 
     void ApplyProfile(
         const dfgt::agent::ProfileModel& profile) {
-        const auto result =
-            control_.ApplyProfile(profile.hardware);
+        if (!attached_ || !safetyGate_.AllowsProfiles()) return;
+        const auto result = control_.ApplyProfile(profile.hardware);
+        if (result == S_FALSE) {
+            profileDeferred_ = true;
+            UpdateTray(L"DFGT Control - profile change pending idle output");
+            return;
+        }
         if (FAILED(result)) {
-            UpdateTray(L"DFGT Control - could not apply profile");
+            BlockAutomation(L"DFGT Control - profile failed; automation blocked");
             return;
         }
         activeProfile_ = profile.hardware.id;
@@ -247,6 +345,7 @@ private:
     }
 
     void ApplyForegroundProfile() {
+        if (!attached_ || !safetyGate_.AllowsProfiles() || profiles_.empty()) return;
         const auto executable = ForegroundExecutable();
         const auto match = std::ranges::find_if(
             profiles_,
@@ -264,9 +363,61 @@ private:
         const auto& profile = match == profiles_.end()
             ? profiles_.front()
             : *match;
+        const bool pending = profileDeferred_;
+        profileDeferred_ = false;
         if (activeProfile_ != profile.hardware.id) {
             ApplyProfile(profile);
+        } else if (pending) {
+            UpdateTray(L"DFGT Control - " + profile.name);
         }
+    }
+
+    void ShowRecoveryInstructions() {
+        MessageBoxW(window_,
+            L"Automatic operation is blocked. Close all games and disconnect "
+            L"external motor power before investigating. Do not reconnect or "
+            L"restart the software until the cause is understood. A broker fault "
+            L"or emergency stop cannot be reset from this menu.",
+            L"DFGT Control - recovery required", MB_OK | MB_ICONWARNING);
+    }
+
+    void ParkWheel() {
+        if (!safetyGate_.AllowsProfiles()) {
+            ShowRecoveryInstructions();
+            return;
+        }
+        const auto result = control_.ParkWheel();
+        if (result == HRESULT_FROM_WIN32(ERROR_BUSY)) {
+            MessageBoxW(window_, L"Close the game before disconnecting the wheel.",
+                L"DFGT Control", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (FAILED(result)) {
+            BlockAutomation(L"DFGT Control - disconnect failed; automation blocked");
+            return;
+        }
+        paused_ = true;
+        attached_ = false;
+        activeProfile_.clear();
+        UpdateTray(L"DFGT Control - safely disconnected; reconnect from menu");
+    }
+
+    void ReconnectWheel() {
+        if (!safetyGate_.AllowsProfiles()) {
+            ShowRecoveryInstructions();
+            return;
+        }
+        if (attached_) return;
+        dfgt::ipc::control::Status status{};
+        if (FAILED(control_.GetStatus(status)) ||
+            status.state == dfgt::ipc::control::DeviceState::Faulted ||
+            status.state == dfgt::ipc::control::DeviceState::FailSafe ||
+            status.ffbClientConnected) {
+            BlockAutomation(L"DFGT Control - reconnect refused; automation blocked");
+            return;
+        }
+        paused_ = false;
+        DiscoverAndAttach();
     }
 
     void OpenUserInterface() {
@@ -291,6 +442,9 @@ private:
             kMenuEmergencyStop,
             L"Emergency stop");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, kMenuPark, L"Disconnect wheel safely");
+        AppendMenuW(menu, MF_STRING, kMenuReconnect, L"Reconnect wheel");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
         SetForegroundWindow(window_);
         TrackPopupMenu(
@@ -314,7 +468,7 @@ private:
 
     void Shutdown() {
         if (hook_ != nullptr) UnhookWinEvent(hook_);
-        control_.DetachDevice();
+        if (attached_ && safetyGate_.AllowsProfiles()) control_.DetachDevice();
         control_.Close();
         if (tray_.hWnd != nullptr) {
             Shell_NotifyIconW(NIM_DELETE, &tray_);
@@ -354,9 +508,18 @@ private:
             case kMenuOpen:
                 OpenUserInterface();
                 break;
-            case kMenuEmergencyStop:
-                control_.EmergencyStop();
-                UpdateTray(L"DFGT Control - force stop requested");
+            case kMenuEmergencyStop: {
+                const auto result = control_.EmergencyStop();
+                BlockAutomation(SUCCEEDED(result)
+                    ? L"DFGT Control - stop acknowledged; automation blocked"
+                    : L"DFGT Control - stop failed; disconnect motor power");
+                break;
+            }
+            case kMenuPark:
+                ParkWheel();
+                break;
+            case kMenuReconnect:
+                ReconnectWheel();
                 break;
             case kMenuExit:
                 PostQuitMessage(0);
@@ -418,7 +581,7 @@ private:
     }
 
 public:
-    AgentApp() {
+    explicit AgentApp(bool labNativeSwitch) : labNativeSwitch_(labNativeSwitch) {
         instanceApp_ = this;
     }
 
@@ -432,9 +595,14 @@ private:
     HWND window_{nullptr};
     HWINEVENTHOOK hook_{nullptr};
     NOTIFYICONDATAW tray_{};
+    bool labNativeSwitch_{false};
+    bool attached_{false};
+    bool paused_{false};
+    dfgt::agent::BrokerSafetyGate safetyGate_;
     dfgt::agent::ControlClient control_;
     dfgt::agent::ProfileStore store_;
     std::vector<dfgt::agent::ProfileModel> profiles_;
+    bool profileDeferred_{};
     std::wstring activeProfile_;
     FILETIME profileWriteTime_{};
 };
@@ -444,8 +612,11 @@ private:
 int WINAPI wWinMain(
     HINSTANCE instance,
     HINSTANCE,
-    PWSTR,
+    PWSTR commandLine,
     int) {
+    const std::wstring_view option(commandLine ? commandLine : L"");
+    const bool labNativeSwitch = option == L"--lab-native-switch";
+    if (!option.empty() && !labNativeSwitch) return 2;
     const auto mutex = CreateMutexW(
         nullptr,
         TRUE,
@@ -457,7 +628,7 @@ int WINAPI wWinMain(
     }
     winrt::init_apartment(
         winrt::apartment_type::single_threaded);
-    AgentApp application;
+    AgentApp application(labNativeSwitch);
     const auto result = application.Run(instance);
     CloseHandle(mutex);
     return result;
