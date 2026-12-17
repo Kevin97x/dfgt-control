@@ -128,6 +128,33 @@ int main() {
     require(!BuildNativeModeReports(0x046D, 0xC29A, 0x1322),
         "observed-native-no-switch");
 
-    std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,\"passed\":true}\n";
+    using dfgt::native_mode::ReferenceProfile;
+    using dfgt::native_mode::CanSwitchReference;
+    using dfgt::native_mode::IsReferenceNative;
+    const ReferenceProfile reference{0x046D, 0xC294, 0x1322, 1, 4,
+        8, 8, 0, 0, 1, true, true};
+    require(CanSwitchReference(reference), "reference-profile");
+    for (auto member : {&ReferenceProfile::vendor, &ReferenceProfile::product,
+            &ReferenceProfile::revision, &ReferenceProfile::usagePage,
+            &ReferenceProfile::usage, &ReferenceProfile::inputBytes,
+            &ReferenceProfile::outputBytes, &ReferenceProfile::featureBytes,
+            &ReferenceProfile::outputButtons, &ReferenceProfile::outputValues}) {
+        auto wrong = reference;
+        wrong.*member ^= 1u;
+        require(!CanSwitchReference(wrong), "reference-profile-mismatch");
+    }
+    auto wrong = reference;
+    wrong.plainInstance = false;
+    require(!CanSwitchReference(wrong), "composite-collection-rejected");
+    wrong = reference;
+    wrong.reportIdZero = false;
+    require(!CanSwitchReference(wrong), "report-id-rejected");
+    auto native = reference;
+    native.product = 0xC29A;
+    require(IsReferenceNative(native) && !CanSwitchReference(native), "native-no-switch");
+    native.revision = 0x1350;
+    require(!IsReferenceNative(native), "native-reference-revision-mismatch");
+    std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,"
+                 "\"referenceProfileChecks\":15,\"passed\":true}\n";
     return 0;
 }

@@ -34,6 +34,29 @@ constexpr Identity Classify(
     return Identity::CompatibilityCandidate;
 }
 
+// The only compatibility profile physically exercised so far. Keep this
+// deliberately narrower than Classify, which only identifies candidates.
+struct ReferenceProfile {
+    std::uint16_t vendor{}, product{}, revision{}, usagePage{}, usage{};
+    std::uint16_t inputBytes{}, outputBytes{}, featureBytes{};
+    std::uint16_t outputButtons{}, outputValues{};
+    bool plainInstance{}, reportIdZero{};
+};
+
+constexpr bool CanSwitchReference(const ReferenceProfile& p) noexcept {
+    return p.vendor == 0x046D && p.product == 0xC294 &&
+        p.revision == 0x1322 && p.usagePage == 1 && p.usage == 4 &&
+        p.inputBytes == 8 && p.outputBytes == 8 && p.featureBytes == 0 &&
+        p.outputButtons == 0 && p.outputValues == 1 &&
+        p.plainInstance && p.reportIdZero;
+}
+
+constexpr bool IsReferenceNative(const ReferenceProfile& p) noexcept {
+    return p.vendor == 0x046D && p.product == 0xC29A &&
+        p.revision == 0x1322 && p.usagePage == 1 && p.usage == 4 &&
+        p.inputBytes != 0 && p.outputBytes == 8 && p.plainInstance;
+}
+
 using SwitchReports = std::array<reports::OutputReport, 2>;
 
 // Offline serialization only. No transport, device enumeration, retry loop,
