@@ -73,3 +73,23 @@ mapping or failed property is an explicit non-pass, never a guessed
 range. No persistent configuration or effect creation. Check existing
 broker ownership before any retry; do not use an unknown broker or
 automatically kill processes. CI and physical mapping validation pending.
+
+### Manual capture usability follow-up
+
+Hosted #122 (50130628943) passed 14/14 tests per architecture and
+disposable installation lifecycle. Owner stopped the installed agent
+and normal broker; the reviewed no-force broker then accepted two
+input-only sessions with Open, two StopAll and Close all successful,
+zero constant/heartbeat commands, clean disconnects. See INPUT-MAPPING.md
+for actual physical input results; neither overall run passed.
+
+Initial state was at least partly 32767 in both captures (all axes in
+x86 neutral) before movement; this is consistent with but does not prove
+a stale/default initial state. Add a separate bounded 12-second warmup
+capture, explicit START/END prompts, 3-second preparation, longer
+manual sweep/controls windows, live axis values and newly seen/missing
+button IDs. Warmup is excluded from qualification, not used to invent
+ranges or suppress faults. All previous thresholds and distinct pedal
+requirements remain. No automatic reacquisition or output changes.
+CI pending; repeat only with current motor-off approval and known
+reviewed no-force broker. Do not infer input latency from these reads.

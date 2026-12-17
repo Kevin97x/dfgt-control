@@ -97,3 +97,24 @@ DirectInput slots are now discovered from the standard joystick data
 format. X remains the reference steering candidate; the separate pedal
 sweeps establish the two actual pedal slot names. Do not equate WinMM
 Y/Z labels with DirectInput offsets without this evidence.
+
+### DirectInput capture, 2026-12-17
+
+Local a24d9de, installed Alpha 2 registration, native C29A REV_1322,
+review broker --diagnostics-no-force and motor supply disconnected as
+confirmed by the operator. Both bitnesses enumerate X, Y, Rz with
+declared ranges 0..65535. X is the sole FFB actuator. The x64 manual
+accelerator phase exercised Rz 0..65535 and the brake phase Y
+0..65535 (Rz moved 2080 counts, within the 5% tolerance). The x86
+accelerator and brake phases both exercised Rz, leaving Y unchanged;
+independent x86 pedals are not yet established. These are DirectInput
+slot names, not HID usage or WinMM names.
+
+Both runs covered all cardinal POV positions and neutral. Steering
+span was 11466/65535 (17.5%) x64 and 31141/65535 (47.5%) x86; neither
+qualified. Initial neutral failed; final neutral values were within
+tolerance. Button masks 2018303 and 1494015 cover 17 and 16 of 21,
+respectively; missing DirectInput indices 11,13,14,17 in both and
+20 additionally on x86. Do not equate indices with physical labels
+without explicit verification. Overall qualification failed in both
+runs. No physical force measured. Further manual capture required.

@@ -358,3 +358,19 @@ mapped standard axis slots and queries range by object ID; pedal roles
 are established by separate sweeps. No shipping runtime changes.
 Check CI and process ownership, obtain current motor-off confirmation
 and use only one reviewed no-force broker before repeating capture.
+
+## 15. First physical input sweeps
+
+Hosted #122 passed 14/14 per architecture. The original busy pipes
+belonged to the installed Alpha 2 agent/broker; owner ended them while
+motor power was disconnected. Local updated diagnostic captured x64
+and x86 sessions through the review no-force broker, all four IPC
+messages acknowledged per session and no constants. Both architectures
+expose X/Y/Rz; x64 isolated pedals qualify, x86 both pedal phases
+changed Rz only. Steering span and button coverage insufficient in
+both; initial neutral failed. No overall pass. Exact results recorded
+in INPUT-MAPPING.md. New diagnostic adds bounded warmup, longer
+capture windows and live feedback to separate manual coverage from
+runtime discrepancies. No changed shipping code, no lowered thresholds.
+Confirm actual control movements and inspect fresh output before
+diagnosing architecture-specific defects. CI pending.

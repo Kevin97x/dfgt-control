@@ -260,42 +260,93 @@ int CaptureInput(IDirectInputDevice8W* device) {
     result = device->Acquire();
     if (FAILED(result)) return Fail("Acquire", result);
     Acquisition acquired{device};
+    // Warm up the input stream explicitly before neutral qualification.
+    // Keep warmup extrema separate; never replace the declared ranges or
+    // waive any qualification criterion.
+    const auto sample = [&](Axes& axes, std::uint32_t& pressed, DWORD& pov) {
+        auto hr = device->Poll();
+        if (FAILED(hr)) return hr;
+        DIJOYSTATE2 state{};
+        hr = device->GetDeviceState(sizeof(state), &state);
+        if (FAILED(hr)) return hr;
+        pressed = 0;
+        for (std::size_t j = 0; j < 21; ++j)
+            if (state.rgbButtons[j] & 0x80) pressed |= 1u << j;
+        for (std::size_t j = 0; j < axes.size(); ++j)
+            std::memcpy(&axes[j], reinterpret_cast<const unsigned char*>(&state) +
+                mapping[j].offset, sizeof(LONG));
+        pov = state.rgdwPOV[0];
+        return S_OK;
+    };
+    const auto printAxes = [&](const Axes& axes) {
+        for (std::size_t j = 0; j < axes.size(); ++j)
+            std::cerr << ' ' << mapping[j].name << '=' << axes[j];
+    };
+    const auto printButtons = [](std::uint32_t mask) {
+        for (unsigned j = 0; j < 21; ++j)
+            if (mask & (1u << j)) std::cerr << ' ' << j + 1;
+    };
+    const auto capturePhase = [&](const char* name, const char* instruction,
+                                  DWORD durationMs, Capture& capture, bool showButtons) {
+        std::cerr << name << ": " << instruction << " (" << durationMs / 1000
+            << " s). Prepare; wait for START.\n" << std::flush;
+        Sleep(3000);
+        std::cerr << "START " << name << '\n' << std::flush;
+        const auto start = GetTickCount64();
+        const auto deadline = start + durationMs;
+        auto nextUpdate = start;
+        while (GetTickCount64() < deadline) {
+            Axes axes{};
+            std::uint32_t pressed{};
+            DWORD pov{};
+            const auto hr = sample(axes, pressed, pov);
+            if (FAILED(hr)) return hr;
+            const auto newlySeen = pressed & ~capture.buttons;
+            capture.Record(axes, pressed, pov);
+            if (showButtons && newlySeen) {
+                std::cerr << "New button IDs:";
+                printButtons(newlySeen);
+                std::cerr << '\n' << std::flush;
+            }
+            const auto now = GetTickCount64();
+            if (now >= nextUpdate) {
+                std::cerr << name << " remaining="
+                    << (now < deadline ? (deadline - now + 999) / 1000 : 0) << "s";
+                printAxes(axes);
+                if (showButtons) {
+                    std::cerr << " missing buttons:";
+                    printButtons(0x1fffffu & ~capture.buttons);
+                    std::cerr << " POV=" << pov;
+                }
+                std::cerr << '\n' << std::flush;
+                nextUpdate = now + 1000;
+            }
+            Sleep(5);
+        }
+        std::cerr << "END " << name << '\n' << std::flush;
+        return S_OK;
+    };
+    Capture warmup;
+    result = capturePhase("warmup",
+        "Move the wheel slightly, press/release accelerator and brake separately, then center and release.",
+        12000, warmup, false);
+    if (FAILED(result)) return Fail("warmup Poll/GetDeviceState", result);
+    if (!warmup.Valid(ranges)) return Fail("invalid warmup capture");
     struct Phase { const char* name; const char* instruction; DWORD ms; };
     constexpr Phase phases[]{
         {"neutral", "Center wheel; release pedals and buttons.", 3000},
-        {"steering", "Sweep wheel gently left/right, then center. Keep pedals released.", 10000},
-        {"accelerator", "Fully press/release accelerator only; keep wheel centered.", 8000},
-        {"brake", "Fully press/release brake only; keep wheel centered.", 8000},
-        {"buttons-pov", "Press all 21 buttons/dial directions and four D-pad directions, release.", 30000},
+        {"steering", "Sweep the full safe travel gently left/right, then center. Keep pedals released.", 20000},
+        {"accelerator", "Fully press/release accelerator ONLY (right pedal); keep brake released.", 12000},
+        {"brake", "Fully press/release brake ONLY (left pedal); keep accelerator released.", 12000},
+        {"buttons-pov", "Press all 21 buttons, paddles, dial directions and four D-pad directions.", 45000},
         {"final-neutral", "Center wheel; release all controls.", 3000}
     };
     std::array<Capture, std::size(phases)> captures{};
     for (std::size_t i = 0; i < captures.size(); ++i) {
         const auto& phase = phases[i];
         auto& capture = captures[i];
-        std::cerr << phase.name << ": " << phase.instruction << " ("
-            << phase.ms / 1000 << " s)\n" << std::flush;
-        // Allow the owner to prepare for the next measurement.
-        Sleep(1500);
-        const auto deadline = GetTickCount64() + phase.ms;
-        while (GetTickCount64() < deadline) {
-            result = device->Poll();
-            if (FAILED(result)) return Fail("Poll (no automatic reacquire)", result);
-            DIJOYSTATE2 state{};
-            result = device->GetDeviceState(sizeof(state), &state);
-            if (FAILED(result)) return Fail("GetDeviceState", result);
-            std::uint32_t pressed{};
-            for (std::size_t j = 0; j < 21; ++j)
-                if (state.rgbButtons[j] & 0x80) pressed |= 1u << j;
-            Axes axes{};
-            for (std::size_t j = 0; j < axes.size(); ++j) {
-                // All offsets are from the fixed standard axis-slot list.
-                std::memcpy(&axes[j], reinterpret_cast<const unsigned char*>(&state) +
-                    mapping[j].offset, sizeof(LONG));
-            }
-            capture.Record(axes, pressed, state.rgdwPOV[0]);
-            Sleep(5);
-        }
+        result = capturePhase(phase.name, phase.instruction, phase.ms, capture, i == 4);
+        if (FAILED(result)) return Fail("Poll/GetDeviceState (no automatic reacquire)", result);
         if (!capture.Valid(ranges)) return Fail("invalid input capture");
     }
     result = device->Unacquire();
@@ -330,7 +381,9 @@ int CaptureInput(IDirectInputDevice8W* device) {
     }
     const auto json = [](bool value) { return value ? "true" : "false"; };
     const bool passed = steering && independentPedals && controls && neutral;
-    std::cout << "],\"axisSlots\":[\"" << mapping[0].name << "\",\""
+    std::cout << "],\"warmupSamples\":" << warmup.samples
+        << ",\"warmupExcludedFromQualification\":true"
+        << ",\"axisSlots\":[\"" << mapping[0].name << "\",\""
         << mapping[1].name << "\",\"" << mapping[2].name << "\"]"
         << ",\"acceleratorSlot\":"; 
     if (accelerator) std::cout << '"' << mapping[acceleratorAxis].name << '"';
