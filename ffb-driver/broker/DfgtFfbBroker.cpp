@@ -442,7 +442,36 @@ struct BrokerState final {
     bool controlClientConnected{false};
     std::uint32_t failSafeCount{0};
     HRESULT lastResult{S_OK};
+    // Sticky for this broker process, protected by mutex.
+    HRESULT faultLatch{S_OK};
 };
+
+template<class State>
+void LatchFailureLocked(State& state, HRESULT result) noexcept {
+    if (FAILED(result) && SUCCEEDED(state.faultLatch))
+        state.faultLatch = result;
+}
+
+template<class State>
+struct CleanupResults {
+    HRESULT stop{S_OK};
+    HRESULT range{S_OK};
+};
+
+template<class State>
+CleanupResults<State> CleanupSessionLocked(State& state, HRESULT original = S_OK) noexcept {
+    CleanupResults<State> cleanup;
+    cleanup.stop = state.device.StopAll();
+    state.ffbClientConnected = false;
+    ++state.failSafeCount;
+    if (!state.controlClientConnected && state.device.IsOpen())
+        cleanup.range = state.device.SetRange(900);
+    LatchFailureLocked(state, cleanup.stop);
+    LatchFailureLocked(state, cleanup.range);
+    state.lastResult = FAILED(cleanup.stop) ? cleanup.stop :
+        (FAILED(cleanup.range) ? cleanup.range : original);
+    return cleanup;
+}
 
 // Maintenance is independent of message arrival. Expired force leases
 // disconnect rather than replaying a message that raced with cancellation.
@@ -453,11 +482,14 @@ DWORD CheckClientSafety(State& state, bool forceActive,
         std::scoped_lock lock(state.mutex);
         // Check the lease after obtaining the device lock, before maintenance
         // can issue a range-lock force report.
+        if (FAILED(state.faultLatch))
+            return forceActive ? ERROR_OPERATION_ABORTED : ERROR_SUCCESS;
         if (forceActive && GetTickCount64() >= leaseDeadline)
             return ERROR_TIMEOUT;
         const auto result = state.device.PollRangeLock();
         if (FAILED(result)) {
             state.lastResult = result;
+            LatchFailureLocked(state, result);
             return ERROR_DEVICE_NOT_CONNECTED;
         }
     }
@@ -493,6 +525,12 @@ HRESULT ProcessMessage(
         return E_INVALIDARG;
     }
 
+    // The guard and every device operation share the same lock, including
+    // the control endpoint; a concurrent emergency stop cannot be bypassed.
+    std::scoped_lock lock(state.mutex);
+    if (FAILED(state.faultLatch) &&
+        message.command != Command::StopAll && message.command != Command::Close)
+        return state.faultLatch;
     switch (message.command) {
     case Command::Open: {
         // A second Open must not clear an already active force lease.
@@ -500,7 +538,6 @@ HRESULT ProcessMessage(
         if (message.devicePath[dfgt::ipc::DevicePathCharacters - 1] != L'\0') {
             return E_INVALIDARG;
         }
-        std::scoped_lock lock(state.mutex);
         auto result = S_OK;
         if (!state.device.IsOpen()) {
             result = state.device.Open(message.devicePath);
@@ -517,31 +554,31 @@ HRESULT ProcessMessage(
             message.value != 0 || message.auxiliary != 0;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = forceActive
                 ? state.device.Constant(
                     message.value,
                     message.auxiliary)
                 : state.device.StopAll();
             if (FAILED(result)) forceActive = true;
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
     case Command::StopAll:
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.StopAll();
             // A failed stop leaves the physical force state uncertain.
             // Keep the lease armed so the watchdog can retry cleanup.
             forceActive = FAILED(result);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
     case Command::SetRange:
         if (!opened) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.SetRange(message.value);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -550,7 +587,6 @@ HRESULT ProcessMessage(
         forceActive = true;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.Spring(
             message.value,
             message.auxiliary,
@@ -558,6 +594,7 @@ HRESULT ProcessMessage(
             message.value4,
             message.value5,
             message.value6);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -566,12 +603,12 @@ HRESULT ProcessMessage(
         forceActive = true;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.Damper(
             message.value,
             message.auxiliary,
             message.value5,
             message.value6);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -580,12 +617,12 @@ HRESULT ProcessMessage(
         forceActive = true;
         if (suppressForceWrites) return S_OK;
         {
-            std::scoped_lock lock(state.mutex);
             const auto result = state.device.Friction(
             message.value,
             message.auxiliary,
             message.value5,
             message.value6);
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             return result;
         }
@@ -595,13 +632,13 @@ HRESULT ProcessMessage(
         forceActive = false;
         opened = false;
         {
-            std::scoped_lock lock(state.mutex);
             state.ffbClientConnected = false;
             auto result = state.device.StopAll();
-            if (!state.controlClientConnected) {
+            if (!state.controlClientConnected && state.device.IsOpen()) {
                 const auto rangeResult = state.device.SetRange(900);
                 if (SUCCEEDED(result) && FAILED(rangeResult)) result = rangeResult;
             }
+            LatchFailureLocked(state, result);
             state.lastResult = result;
             forceActive = FAILED(result);
             return result;
@@ -771,13 +808,9 @@ int RunClient(
             HRESULT rangeResult = S_OK;
             {
                 std::scoped_lock lock(state.mutex);
-                result = state.device.StopAll();
-                state.ffbClientConnected = false;
-                state.lastResult = result;
-                ++state.failSafeCount;
-                if (!state.controlClientConnected) {
-                    rangeResult = state.device.SetRange(900);
-                }
+                const auto cleanup = CleanupSessionLocked(state);
+                result = cleanup.stop;
+                rangeResult = cleanup.range;
             }
             std::wcout
                 << L"{\"event\":\"client-disconnect-stop-all\",\"reason\":"
@@ -816,13 +849,9 @@ int RunClient(
             HRESULT rangeResult = S_OK;
             {
                 std::scoped_lock lock(state.mutex);
-                stopResult = state.device.StopAll();
-                state.ffbClientConnected = false;
-                ++state.failSafeCount;
-                if (!state.controlClientConnected)
-                    rangeResult = state.device.SetRange(900);
-                state.lastResult = FAILED(stopResult) ? stopResult :
-                    (FAILED(rangeResult) ? rangeResult : result);
+                const auto cleanup = CleanupSessionLocked(state, result);
+                stopResult = cleanup.stop;
+                rangeResult = cleanup.range;
             }
             std::wcout << L"{\"event\":\"command-failure-cleanup\",\"sequence\":"
                 << message.sequence << L",\"commandResult\":" << result
@@ -848,10 +877,7 @@ int RunClient(
         // active lease. This cannot interrupt the HID call itself.
         if (previouslyActive && GetTickCount64() >= leaseDeadline) {
             std::scoped_lock lock(state.mutex);
-            state.lastResult = state.device.StopAll();
-            state.ffbClientConnected = false;
-            ++state.failSafeCount;
-            if (!state.controlClientConnected) state.device.SetRange(900);
+            CleanupSessionLocked(state);
             return 0;
         }
         if (diagnostics &&
@@ -906,10 +932,7 @@ int RunClient(
                 << message.sequence << L",\"win32\":" << writeStatus
                 << L",\"lastDeviceResult\":" << state.lastResult
                 << L"}\n" << std::flush;
-            state.lastResult = state.device.StopAll();
-            state.ffbClientConnected = false;
-            ++state.failSafeCount;
-            if (!state.controlClientConnected) state.device.SetRange(900);
+            CleanupSessionLocked(state);
             if (diagnostics) {
                 std::wcout << L"{\"event\":\"response-failure-cleanup\",\"stopResult\":"
                     << state.lastResult << L"}\n" << std::flush;
@@ -937,7 +960,8 @@ int RunClient(
     }
 }
 
-dfgt::ipc::control::Status SnapshotStatus(BrokerState& state) {
+template<class State>
+dfgt::ipc::control::Status SnapshotStatus(State& state) {
     std::scoped_lock lock(state.mutex);
     auto status = state.device.Status();
     status.ffbClientConnected =
@@ -945,8 +969,8 @@ dfgt::ipc::control::Status SnapshotStatus(BrokerState& state) {
     status.controlClientConnected =
         state.controlClientConnected ? 1u : 0u;
     status.failSafeCount = state.failSafeCount;
-    status.lastResult = state.lastResult;
-    if (FAILED(state.lastResult)) {
+    status.lastResult = FAILED(state.faultLatch) ? state.faultLatch : state.lastResult;
+    if (FAILED(status.lastResult)) {
         status.state = dfgt::ipc::control::DeviceState::Faulted;
     } else if (!status.connected) {
         status.state = dfgt::ipc::control::DeviceState::Disconnected;
@@ -960,9 +984,10 @@ dfgt::ipc::control::Status SnapshotStatus(BrokerState& state) {
     return status;
 }
 
+template<class State>
 HRESULT ProcessControlRequest(
     const dfgt::ipc::control::Request& request,
-    BrokerState& state) {
+    State& state) {
     using dfgt::ipc::control::Command;
     if (request.magic != dfgt::ipc::control::Magic ||
         request.version != dfgt::ipc::control::Version ||
@@ -972,6 +997,10 @@ HRESULT ProcessControlRequest(
 
     std::scoped_lock lock(state.mutex);
     HRESULT result = S_OK;
+    if (FAILED(state.faultLatch) &&
+        request.command != Command::Ping && request.command != Command::GetStatus &&
+        request.command != Command::EmergencyStop)
+        return state.faultLatch;
     switch (request.command) {
     case Command::Ping:
     case Command::GetStatus:
@@ -986,15 +1015,23 @@ HRESULT ProcessControlRequest(
         break;
     case Command::ApplyProfile:
         result = state.device.ApplyProfile(request.profile);
+        // Invalid profile data is rejected before device output.
+        if (result != E_INVALIDARG) LatchFailureLocked(state, result);
         break;
     case Command::EmergencyStop:
         result = state.device.StopAll();
+        LatchFailureLocked(state, FAILED(result) ? result :
+            HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED));
         ++state.failSafeCount;
         break;
     case Command::DetachDevice:
-        state.device.StopAll();
-        state.device.SetRange(900);
-        if (!state.ffbClientConnected) state.device.Close();
+        result = state.device.StopAll();
+        LatchFailureLocked(state, result);
+        if (SUCCEEDED(result) && state.device.IsOpen()) {
+            result = state.device.SetRange(900);
+            LatchFailureLocked(state, result);
+        }
+        if (SUCCEEDED(result) && !state.ffbClientConnected) state.device.Close();
         break;
     default:
         result = E_INVALIDARG;
