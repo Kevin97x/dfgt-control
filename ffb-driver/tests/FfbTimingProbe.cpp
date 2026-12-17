@@ -18,6 +18,25 @@ using GetClassObjectFn = HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**);
 using CanUnloadNowFn = HRESULT(STDAPICALLTYPE*)();
 constexpr unsigned kWarmup = 3;
 constexpr unsigned kSamples = 30;
+constexpr DWORD kIdleMs = 5000;
+
+std::uint64_t FileTicks(const FILETIME& time) noexcept {
+    ULARGE_INTEGER value{};
+    value.LowPart = time.dwLowDateTime;
+    value.HighPart = time.dwHighDateTime;
+    return value.QuadPart;
+}
+
+struct CpuSample {
+    std::uint64_t cpu100ns{};
+    ULONG64 cycles{};
+};
+bool CaptureCpu(CpuSample& out) noexcept {
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    return GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user) &&
+        QueryProcessCycleTime(GetCurrentProcess(), &out.cycles) &&
+        ((out.cpu100ns = FileTicks(kernel) + FileTicks(user)), true);
+}
 
 struct Module {
     HMODULE value{};
@@ -59,12 +78,15 @@ void Print(const char* name, const dfgt::timing::Summary& stats, double scale) {
 int wmain(int argc, wchar_t** argv) {
     const std::wstring_view option = argc == 2 ? argv[1] : L"";
     const bool fastStart = option == L"--run-fast-start";
-    if (argc != 2 || (!fastStart && option != L"--run")) {
-        std::cerr << "usage: DfgtFfbTimingProbe --run|--run-fast-start (external motor power disconnected)\n";
+    const bool idleScheduler = option == L"--scheduler-idle";
+    const bool schedulerTest = idleScheduler || option == L"--scheduler-baseline";
+    if (argc != 2 || (!fastStart && !schedulerTest && option != L"--run")) {
+        std::cerr << "usage: DfgtFfbTimingProbe --run|--run-fast-start|--scheduler-baseline|--scheduler-idle (external motor power disconnected)\n";
         return 2;
     }
     // Process-local opt-in, explicitly disabled in baseline even if inherited.
-    if (!SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", fastStart ? L"1" : L"0"))
+    if (!SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", fastStart ? L"1" : L"0") ||
+        !SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", idleScheduler ? L"1" : L"0"))
         return Fail("lab mode selection", HRESULT_FROM_WIN32(GetLastError()));
     using namespace dfgt::native_mode;
     std::vector<Candidate> wheels;
@@ -122,6 +144,74 @@ int wmain(int argc, wchar_t** argv) {
     effect.lpvTypeSpecificParams = &constant;
     DWORD handle = 0;
     result = driver.value->DownloadEffect(1, 0, &handle, &effect, 0);
+    if (schedulerTest) {
+        CpuSample before{}, after{};
+        DWORD status = 0;
+        double idleSeconds = 0;
+        double expirationMs = 0;
+        if (SUCCEEDED(result))
+            result = driver.value->GetEffectStatus(1, handle, &status);
+        if (SUCCEEDED(result) && (status != 0 || !CaptureCpu(before)))
+            result = E_FAIL;
+        const auto idleStart = Now();
+        if (SUCCEEDED(result)) {
+            Sleep(kIdleMs);
+            const auto idleEnd = Now();
+            if (!CaptureCpu(after) || idleStart < 0 || idleEnd <= idleStart ||
+                after.cpu100ns < before.cpu100ns || after.cycles < before.cycles)
+                result = E_FAIL;
+            else
+                idleSeconds = static_cast<double>(idleEnd - idleStart) /
+                    static_cast<double>(frequency.QuadPart);
+        }
+        // Verify that the idle worker wakes for a finite effect and that the
+        // normal timer expires it without an explicit StopEffect.
+        const auto started = Now();
+        if (SUCCEEDED(result)) result = driver.value->StartEffect(1, handle, 0, 1);
+        if (SUCCEEDED(result)) {
+            result = driver.value->GetEffectStatus(1, handle, &status);
+            if (SUCCEEDED(result) && !(status & DIEGES_PLAYING)) result = E_FAIL;
+        }
+        const auto deadline = GetTickCount64() + 2000;
+        while (SUCCEEDED(result) && (status & DIEGES_PLAYING)) {
+            if (GetTickCount64() >= deadline) { result = E_FAIL; break; }
+            Sleep(5);
+            result = driver.value->GetEffectStatus(1, handle, &status);
+        }
+        const auto expired = Now();
+        if (SUCCEEDED(result)) {
+            if (started < 0 || expired <= started) result = E_FAIL;
+            else {
+                expirationMs = static_cast<double>(expired - started) * 1000.0 /
+                    static_cast<double>(frequency.QuadPart);
+                // Reject premature completion, allowing for measurement
+                // granularity. This is not a real-time expiry bound.
+                if (expirationMs < 245.0 || expirationMs > 2000.0) result = E_FAIL;
+            }
+        }
+        const auto cleanup = [&](HRESULT hr) {
+            if (SUCCEEDED(result) && FAILED(hr)) result = hr;
+        };
+        cleanup(driver.value->SendForceFeedbackCommand(1, DISFFC_STOPALL));
+        if (handle) cleanup(driver.value->DestroyEffect(1, handle));
+        cleanup(driver.value->DeviceID(0x0800, 1, FALSE, 0, &init));
+        driver.Reset();
+        if (FAILED(result)) return Fail("idle scheduler/expiry or cleanup", result);
+        if (canUnload() != S_OK) return Fail("provider unload");
+        const auto cpuMs = static_cast<double>(after.cpu100ns - before.cpu100ns) / 10000.0;
+        std::cout << std::fixed << std::setprecision(6)
+            << "{\"measurement\":\"isolated-provider-idle-scheduler\",\"processBits\":"
+            << sizeof(void*) * 8 << ",\"idleSchedulerRequested\":"
+            << (idleScheduler ? "true" : "false")
+            << ",\"idleSeconds\":" << idleSeconds << ",\"idleCpuMs\":" << cpuMs
+            << ",\"idleCpuPercentOfOneCore\":" << cpuMs / (idleSeconds * 10.0)
+            << ",\"idleProcessCycles\":" << after.cycles - before.cycles
+            << ",\"logicalEffectDurationMs\":250,\"observedExpirationMs\":" << expirationMs
+            << ",\"validatedEffects\":" << validation.accepted
+            << ",\"rejectedInvalidPeriodic\":true,\"rejectedInvalidCustom\":true"
+            << ",\"physicalForceMeasured\":false,\"canUnload\":true}\n";
+        return 0;
+    }
     dfgt::timing::Samples<kSamples> starts, stops;
     for (unsigned i = 0; SUCCEEDED(result) && i < kWarmup + kSamples; ++i) {
         const auto start = Now();

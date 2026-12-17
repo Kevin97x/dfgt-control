@@ -19,6 +19,7 @@
 #include "../shared/BrokerProtocol.h"
 #ifdef DFGT_TIMING_LAB
 #include "../shared/FastStartGate.h"
+#include "../shared/IdleScheduler.h"
 #endif
 
 // {806A045D-E7E8-491E-A607-31495A7BF4A3}
@@ -35,6 +36,11 @@ constexpr auto& kBrokerPipe = dfgt::ipc::TimingTestPipeName;
 bool LabFastStartEnabled() noexcept {
     wchar_t value[2]{};
     return GetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", value, 2) == 1 &&
+        value[0] == L'1';
+}
+bool LabIdleSchedulerEnabled() noexcept {
+    wchar_t value[2]{};
+    return GetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", value, 2) == 1 &&
         value[0] == L'1';
 }
 #else
@@ -338,6 +344,9 @@ public:
     ~EffectDriver() {
         timer_.request_stop();
         timerWake_.notify_all();
+#ifdef DFGT_TIMING_LAB
+        idleWake_.notify_all();
+#endif
         if (timer_.joinable()) timer_.join();
         transport_.StopAll();
         transport_.Close();
@@ -536,7 +545,7 @@ public:
         if ((flags & DIEP_START) != 0) {
             stored.playing = true;
             ArmDeadline(stored, 1);
-            timerWake_.notify_all();
+            NotifyEffectStarted();
             return RenderEverythingLocked(std::chrono::steady_clock::now());
         }
         if (stored.playing) {
@@ -592,7 +601,7 @@ public:
 #endif
         found->second.playing = true;
         ArmDeadline(found->second, iterations);
-        timerWake_.notify_all();
+        NotifyEffectStarted();
 #ifdef DFGT_TIMING_LAB
         if (fast) {
             const auto result = RenderAllLocked(std::chrono::steady_clock::now());
@@ -1015,10 +1024,37 @@ private:
             std::chrono::microseconds(totalUs);
     }
 
+    void NotifyEffectStarted() noexcept {
+        timerWake_.notify_all();
+#ifdef DFGT_TIMING_LAB
+        idleWake_.notify_all();
+#endif
+    }
+
+#ifdef DFGT_TIMING_LAB
+    bool HasTimerWorkLocked() const noexcept {
+        const bool playing = std::any_of(effects_.begin(), effects_.end(),
+            [](const auto& entry) { return entry.second.playing; });
+        return dfgt::timing::NeedsTimerWork(playing, lastRendered_,
+            lastPeriodicRendered_);
+    }
+#endif
+
     void TimerLoop(std::stop_token stop) noexcept {
         std::mutex waitMutex;
         std::unique_lock waitLock(waitMutex);
         while (!stop.stop_requested()) {
+#ifdef DFGT_TIMING_LAB
+            if (idleScheduler_) {
+                // Both the predicate and all starts use stateMutex_. The
+                // stop-token wait also closes the lost-shutdown-wakeup race.
+                std::unique_lock stateLock(stateMutex_);
+                if (!idleWake_.wait(stateLock, stop,
+                        [this] { return HasTimerWorkLocked(); }))
+                    break;
+            }
+#endif
+            // Preserve the existing active-effect cadence and rendering.
             timerWake_.wait_for(waitLock, std::chrono::milliseconds(2));
             if (stop.stop_requested()) break;
 
@@ -1065,6 +1101,8 @@ private:
     std::int32_t lastPeriodicRendered_{};
 #ifdef DFGT_TIMING_LAB
     dfgt::timing::FastStartGate fastStart_{LabFastStartEnabled()};
+    const bool idleScheduler_{LabIdleSchedulerEnabled()};
+    std::condition_variable_any idleWake_;
 #endif
     std::condition_variable timerWake_;
     std::jthread timer_;

@@ -5,6 +5,7 @@
 #include "../shared/DfgtReports.h"
 #include "../shared/DfgtNativeMode.h"
 #include "../shared/FastStartGate.h"
+#include "../shared/IdleScheduler.h"
 
 namespace {
 
@@ -193,7 +194,13 @@ int main() {
     fast.RecordStop(true, true);
     require(fast.Consume(true) && !fast.Consume(true), "fast-start-one-use");
 
+    using dfgt::timing::NeedsTimerWork;
+    require(!NeedsTimerWork(false, 0, 0), "idle-scheduler-idle");
+    require(NeedsTimerWork(true, 0, 0), "idle-scheduler-playing-or-delayed");
+    require(NeedsTimerWork(false, 1, 0), "idle-scheduler-constant-reconcile");
+    require(NeedsTimerWork(false, 0, -1), "idle-scheduler-periodic-reconcile");
+
     std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,"
-                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"passed\":true}\n";
+                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"idleSchedulerChecks\":4,\"passed\":true}\n";
     return 0;
 }

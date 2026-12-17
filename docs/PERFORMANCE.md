@@ -368,3 +368,46 @@ stops omitted), to be confirmed from broker logs. Neither a successful
 host stop nor this simulation proves physical motor state. No
 production promotion without independent effect-state, range-lock,
 session failure, timing and powered validation. CI pending.
+
+## Reference PC fast-start result and idle scheduling experiment
+
+CI #114 (50037360237) passed 11/11 x64 and x86 targets. Local 8fcc759
+x64 isolated overlapped timing, two sequential sessions:
+
+| Metric | Baseline | Fast start |
+|---|---:|---:|
+| Start mean (ms) | 12.026357 | 0.029663 |
+| Start p95 (ms) | 12.048700 | 0.036500 |
+| Stop mean (ms) | 11.973247 | 11.970200 |
+| Stop p95 (ms) | 12.015900 | 11.982900 |
+| StopAll commands | 69 | 37 |
+| Logical constants | 33 | 33 |
+
+All 30 measured pairs, zero dropped samples, 12 parameter validations,
+both invalid inputs rejected, unload true. The opt-in omitted exactly
+32 pre-start stops. The actual StopEffect path was not shortened. The
+first unoptimized start is among three warmup cycles, not measured.
+No physical force or production improvement is established.
+
+Next, `--scheduler-baseline` and `--scheduler-idle` on the isolated
+probe select otherwise identical five-second idle captures and a
+single 250 ms logical constant effect allowed to expire naturally.
+Both disable fast start. Measure elapsed time, probe-process CPU time
+and cycles, check playing status immediately after start and poll
+until logical expiration (reject early or missing expiry). Polling
+observation includes start call and OS scheduling; not a precise motor
+stop time. The existing restricted broker permits constant 0/500
+without auxiliary and suppresses physical nonzero output; zero/stop
+cleanup behavior remains unchanged. Keep external motor power off.
+
+The lab-only idle scheduler waits on the existing effect-state mutex
+with a stop-token-aware condition variable while no effect is playing
+and no cached constant/periodic output needs reconciliation. All
+playing effects (including paused or delayed) retain existing active
+2 ms rendering cadence; both start paths notify the idle worker.
+This does not change ordinary provider behavior, timer resolution,
+heartbeat or lease. CPU/cycle counts include the entire probe process
+and its provider threads, not the broker or the driver stack. CPU time
+is coarse, and cycles depend on clock/scheduling. Four pure policy
+checks cover idle/playing/cache states, not full worker wake races.
+CI and physical no-force comparison pending.

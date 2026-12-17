@@ -130,3 +130,18 @@ StopEffect, narrowly scoped to the benchmark constant effect; all
 explicit stops and cleanup unchanged. Policy regression checks and
 physical no-force A/B comparison required; normal provider, broker
 force transport and effect scheduling unchanged. CI pending.
+
+## Fast-start result and idle timer experiment
+
+Local 8fcc759 x64 no-force A/B passed: 12.026357 to 0.029663 ms mean
+StartEffect, 11.973247 to 11.970200 ms mean StopEffect, 69 to 37
+StopAll, 33 logical constants both, 12 valid effect sets and two
+invalid rejections, no dropped samples. Warmup excludes first slow
+start. CI #114 passed both architectures. See PERFORMANCE.md.
+
+Add lab-only stop-token-aware idle wait, keeping active cadence and
+all force/stop paths intact, plus a five-second process CPU/cycle
+measurement and logical 250 ms expiration check. No ordinary
+provider, broker, installer, watchdog or transport behavior change.
+Pure policy tests check playing and cached outputs, physical no-force
+worker timing and full concurrency regression still pending.
