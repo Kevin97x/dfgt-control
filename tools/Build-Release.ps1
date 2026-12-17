@@ -60,6 +60,7 @@ Invoke-Checked cmake @(
     'DfgtOverlappedPipeTests',
     'DfgtTimingSamplesTests',
     'DfgtConstantReportCacheTests',
+    'DfgtStopSequenceTests',
     'DfgtDeviceBindingCandidates',
     'DfgtHidCapabilities',
     'DfgtNativeModeProbe')
