@@ -1,0 +1,223 @@
+# DFGT Control — development handoff
+
+Snapshot: 2026-12-17. This transfers the established engineering decisions,
+evidence and next work from the ChatGPT-assisted development sessions to a
+local coding agent. It is not a release authorization. Read AGENTS.md first.
+For exact historical evidence, use docs/PERFORMANCE.md,
+docs/broker-failsafe-validation.md, Git history and
+[PR #39](https://github.com/Kevin97x/dfgt-control/pull/39).
+
+## 1. Starting point
+
+- Repository Kevin97x/dfgt-control; default public branch main; integration
+  branch develop; active feature branch fix/broker-failsafe-hardening,
+  draft PR #39 into develop. Nothing from this PR has been merged.
+- Last code snapshot before handoff:
+  0f7f981fab9323152408450556f32650b43dbb44 (idle scheduler).
+  Last confirmed completed code CI: #114, run 50037360237,
+  11/11 x64 and 11/11 x86 CTest targets plus package/install lifecycle.
+  #115, run 50039332417, was in progress when checked for this handoff.
+  Verify current GitHub state; the handoff documentation commit may
+  supersede that PR run under CI concurrency policy.
+- Reference machine: Windows 11 build 26300, Windows SDK 10.0.26100.0,
+  MSVC 19.44.35230, native PowerShell, CMake, .NET 10 target.
+  Existing x64 and Win32 CMake build folders are under ffb-driver.
+  Selected local review worktree is dfgt-failsafe-review (original
+  dfgt-diagnostics checkout should remain untouched). It was detached at
+  8fcc759 after last reported hardware run; confirm actual HEAD/status.
+- Installed Alpha 2 remains unchanged. Do not run installer or remove
+  original drivers for the handoff. No new release or migration approved.
+- Reference DFGT: VID 046D, native PID C29A, REV_1322, joystick
+  usage page 1/usage 4, eight-byte output reports. Compatibility PID C294
+  observed on genuine USB reconnect; same-location native transition
+  demonstrated. Do not generalize to other wheel models or revisions.
+
+## 2. Intended product
+
+Maintain original hardware identity and game bindings, signed Microsoft
+HID stack and Windows security. C++20 user-mode COM DirectInput provider
+for x86/x64, single C++ broker for HID output, native C++ tray agent,
+C# WPF .NET 10 x64 profile editor. English UI and project documentation,
+offline operation, no telemetry/cloud, exact foreground executable profile
+selection. 40–900 degree range, all DirectInput effect categories,
+predictable OEM behavior and optional independently configurable enhanced
+profile only after validation. Reversible, backup-first migration and
+manifest-guarded uninstall. Prioritize user-visible reliability and
+responsiveness, not artificial latency claims. Do not overdrive stock motor.
+
+## 3. Source map and actual architecture
+
+| Path | Responsibility |
+|---|---|
+| ffb-driver/src/DfgtDirectInputFfb.cpp | COM factory, IDirectInputEffectDriver, effect parsing/mixing, timer and heartbeat, synchronous request/response transport |
+| ffb-driver/broker/DfgtFfbBroker.cpp | sole HID writer, native device/open/close, range lock, game and control IPC, fail-safe, lab timing |
+| ffb-driver/agent/ | discovery, safety gate, profile automation, tray and broker lifecycle |
+| ffb-driver/ui/ | WPF settings and profiles |
+| ffb-driver/shared/BrokerProtocol.h | versioned FFB/control messages, private diagnostic endpoints |
+| ffb-driver/shared/NativeDeviceDiscovery.* and NativeModeTransition.* | metadata-only discovery, strict same-location reference transition |
+| ffb-driver/shared/DfgtReports.h, StopSequence.h | report serialization and full six-report stop sequence |
+| ffb-driver/shared/OverlappedPipe.h and HID output helper | bounded check/cancellation/drain paths |
+| ffb-driver/shared/FastStartGate.h, IdleScheduler.h, TimingSamples.h | current isolated experiments and policy/statistics |
+| ffb-driver/tests/ | hardware-free CTest targets, COM probes, discovery, timing and script regression tests |
+| tools/Build-Release.ps1 | both architectures, WPF publish, tests, package |
+| tools/Test-InstallLifecycle.ps1 | disposable hosted installation lifecycle only |
+| .github/workflows/build.yml | hosted Windows build/test/package, superseded PR runs canceled |
+
+IPC is local message-mode, current SID plus SYSTEM/admin, remote rejected.
+FFB wire version 2 (pipe name retains v1); Open/Constant/StopAll/SetRange/
+Heartbeat/Close/Spring/Damper/Friction. Control version 1 includes attach,
+status, profile, detach/emergency, InitializeNative (7) and ParkWheel (8).
+Consult header rather than duplicating wire layouts. Broker device mutex
+serializes HID operations across game/control; not a cross-process mutex.
+Production output still synchronous; FFB server uses overlapped pipe I/O.
+Provider heartbeat is 100 ms; broker active lease is 350 ms. Cancellation
+request does not guarantee driver drain or physical stop within deadline.
+
+## 4. What has been verified
+
+- Stop sequence attempts all six reports even when some fail; preserve
+  first failure. Fake-device private-pipe tests cover actual broker
+  sessions, sticky faults, close failures, reconnect, parked state,
+  idle health and no-force paths. Fault latch is process-local.
+  Agent blocks relaunch/profile automation after fault; durable record
+  prototype exists but is intentionally not integrated.
+- Reference native discovery and explicit C294 to C29A switch validated
+  with strict reference profile and USB-location verification, no blind
+  retries. Broker-owned opt-in lab native initialization, attach/profile,
+  park and deliberate reconnect demonstrated (9108d98); automatic native
+  switch is not enabled in normal startup. Unexpected unplug blocked
+  agent automation; the trace included a broker restart, so continuous
+  process-latch persistence through that reconnect was not independently
+  demonstrated.
+- Watchdog lab disconnect and lease-expiry cleanup succeeded, with actual
+  stop/range reports but simulated force and external motor power off.
+  Sync and experimental overlapped WriteFile both worked. Expiry around
+  375 ms in one coarse A/B sample; not proof of torque cessation.
+- x86/x64 installed-runtime DirectInput inventory: native 046D:C29A,
+  3 axes, 21 buttons, 1 POV, 1 actuator; 12 advertised types (1 constant,
+  1 ramp, 5 periodic, 4 condition, 1 custom). Inventory does not acquire
+  or create/start effects itself, but may load provider and open/stop/close
+  broker. It describes installed registration, not review DLL.
+- Isolated lab DLL: NODOWNLOAD accepted 12 parameter sets; invalid
+  periodic and custom cases rejected; clean unload. Parameter validation
+  is not effect fidelity or physical delivery. x64 physical no-force
+  benchmark checks at 704f05f and 8fcc759; x86 ABI and earlier timing
+  capture verified, latest parameter run x86 not physically repeated.
+
+## 5. Performance evidence (reference PC)
+
+Application-visible Raw Input: legacy three-run means 296.238 reports/s,
+3.348 ms interval, p50 2.000, p95 2.030, p99 5.355 ms.
+New single run at 68dee8a: 7299 reports/19.989 s, 365.146/s,
+mean interval 2.461, p50 2.001, p95 4.002, p99 8.028, max 186.041 ms,
+0.860% one-core probe CPU. Motion differs; not a controlled driver
+speedup or physical latency measurement.
+
+Synthetic private pipe (200 samples each): polling mean 12.642 ms,
+p95 16.041; event-driven mean 0.005 ms, p95 0.005, p99 0.011.
+Not production dispatch or motor latency.
+
+| No-force x64 benchmark | Start mean ms | Stop mean ms | StopAll commands |
+|---|---:|---:|---:|
+| 704f05f synchronous | 18.029330 | 17.970627 | 69 |
+| 704f05f overlapped | 12.032980 | 11.966620 | 69 |
+| 8fcc759 overlapped baseline | 12.026357 | 11.973247 | 69 |
+| 8fcc759 lab fast start | 0.029663 | 11.970200 | 37 |
+
+StopAll processing mean 17.9448 ms sync vs 11.9491 ms overlapped,
+six reports retained. About 33% reduction in isolated transport.
+Fast-start p95 0.0365 ms; 33 logical nonzero constants both variants,
+30 measured calls each, zero drops, 12/12 parameter checks and both
+invalid rejections, unload true. The first unoptimized start is excluded
+by warmup. Fast-start omits only redundant pre-start stop after
+acknowledged idle StopEffect for the exact benchmark constant; real
+nonzero HID output suppressed. No production or physical speedup proven.
+Do not conflate broker microseconds for suppressed logical constants
+with real stop path or motor response.
+
+## 6. First task — validate idle scheduler, then move toward integration
+
+0f7f981 introduces an opt-in lab idle scheduler (stop-token-aware wait
+when no playing effects or cached outputs need reconciliation). Active
+2 ms requested cadence stays unchanged; heartbeat unchanged. Pure
+predicate checks do not prove all thread interleavings. New probe modes
+compare five seconds of idle process CPU/cycles and observed natural
+expiry of a 250 ms logical constant effect. Fast-start disabled in both.
+No measurements yet.
+
+First verify repo/branch, toolchain, CI and source/test scope; build and
+run hardware-free regressions locally. Review idle wake and shutdown
+races, output-cache reconciliation, failure handling and measurement
+validity. If there is no current human confirmation of motor power
+disconnection and test conditions, ask once before hardware tests.
+After approval, use only the isolated no-force endpoint. Example,
+from repo root (check commands and exit codes first):
+
+```powershell
+cmake --build .\ffb-driver\build-x64 --config Release --target DfgtFfbBroker DfgtFfbTimingProbe
+.\ffb-driver\build-x64\Release\DfgtNativeModeProbe.exe --discover
+```
+
+Require unique native reference C29A; no auto-switch. Stop if unexpected
+state. Check DfgtAgent/DfgtControl/DfgtFfbBroker processes first; coordinate
+shutdown of any existing idle development instance. Do not stop a live
+game session. Launch exactly one
+`DfgtFfbBroker.exe --timing-no-force-overlapped` from build-x64/Release,
+capture stdout/stderr, wait for actual timing-lab-ready. Run sibling
+`DfgtFfbTimingProbe.exe --scheduler-baseline` then
+`--scheduler-idle` sequentially, wait for readiness between sessions;
+check exit status and broker summaries, stop on error. Use scoped process
+handles, bounded supervision and clean shutdown after completed sessions;
+do not retry uncertain HID operations. No tray agent in timing mode.
+Repeat matched captures if needed for CPU measurement quality.
+Report CPU time/cycles, idle seconds, observed logical expiry and broker
+counts. Zero CPU time can be measurement granularity; cycles depend on
+clock and scheduling. Probe process only, not broker/whole driver.
+This is not a real-time expiry bound or physical motor stop.
+
+## 7. Prioritized remaining engineering work
+
+After the idle test, review code and plan a few coherent deliverable
+milestones, not a series of benchmark-only commits.
+
+1. Make effect-state and scheduler tests meaningful using inert/fake
+   transport and deterministic time where feasible. Cover updates,
+   overlapping effects, delayed starts, finite expiry, paused/off/reset,
+   gain changes, condition ownership, shutdown/wakeup and failed transport.
+   Audit provider synchronization and cleanup error propagation:
+   DeviceID(end) currently ignores StopAll/Close results; Close discards
+   reply; Matches checks can occur before state lock; heartbeat/state
+   ordering and cached periodic output need review. Audit deadline
+   overflow and iterations semantics. These are review targets, not
+   assumed fixes. Do not weaken existing guards.
+2. Generalize performance changes only with an effect-state model and
+   evidence. Lab fast-start is deliberately hardcoded to one effect;
+   do not just remove its guards. Review slot ownership, range-lock
+   interaction, stop/restart behavior, update deduplication and
+   uncertain transport outcomes. Default HID transport remains sync.
+   Assess overlapped output for normal operation under bounded tests,
+   not via blind promotion. No hardware deadline guarantee.
+3. Validate input and games: axes, pedals, buttons/D-pad, center,
+   linearity, 900-degree range and both bitnesses. Read-only input
+   acquisition and representative game compatibility tests before
+   any powered testing. OEM compatibility first.
+4. Production integration of broker-owned native initialization,
+   reliable device identity, safe explicit recovery, profiles and
+   installer rollback. Review older docs (ARCHITECTURE currently
+   describes automatic relaunch/recovery that differs from the draft
+   sticky fault/one-shot behavior). Address persistent-fault design
+   only if required by the agreed physical safety plan; existing durable
+   prototype is parked, not a production safety guarantee.
+5. Controlled physical validation by owner: separate approved plan,
+   independent physical power cutoff, bounded force and duration,
+   verification of stop, crash/disconnect, range, thermal/mechanical
+   behavior and effect fidelity. Keep security enabled. No unattended
+   powered tests. Then review integration, install/rollback,
+   release notes and Alpha 3 candidate. Approval required for
+   merge/install/release.
+
+The agent should use local tests autonomously within the approved
+workspace, investigate failures, and bring Kevin decisions rather than
+repeated routine commands. Keep separate review of changes. When
+hardware or safety evidence is missing, clearly label the blocker and
+continue useful hardware-independent work instead of inventing results.
