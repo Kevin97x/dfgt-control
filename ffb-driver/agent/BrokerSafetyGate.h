@@ -27,6 +27,15 @@ public:
         return true;
     }
 
+    // An explicit lab opt-in, a ready agent and idle broker are all required.
+    // Consume permission before the first potentially uncertain operation.
+    bool AllowNativeSwitch(bool labEnabled, bool brokerIdle) noexcept {
+        if (phase_ != Phase::Ready || !labEnabled || !brokerIdle || switchAttempted_)
+            return false;
+        switchAttempted_ = true;
+        return true;
+    }
+
     void Block() noexcept { phase_ = Phase::Blocked; }
     bool AllowsProfiles() const noexcept { return phase_ == Phase::Ready; }
 
@@ -34,6 +43,7 @@ private:
     enum class Phase { Startup, Connecting, Ready, Blocked };
     Phase phase_{Phase::Startup};
     bool launchAttempted_{false};
+    bool switchAttempted_{false};
 };
 
 } // namespace dfgt::agent

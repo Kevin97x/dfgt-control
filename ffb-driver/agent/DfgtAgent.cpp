@@ -13,6 +13,8 @@
 #include "ControlClient.h"
 #include "BrokerSafetyGate.h"
 #include "DeviceDiscovery.h"
+#include "../shared/NativeModeTransition.h"
+#include <string_view>
 #include "ProfileStore.h"
 
 namespace {
@@ -190,14 +192,44 @@ private:
 
     bool DiscoverAndAttach() {
         using dfgt::native_mode::DiscoveryDecision;
-        const auto discovery = dfgt::agent::DiscoverWheel();
+        auto discovery = dfgt::agent::DiscoverWheel();
         switch (discovery.decision) {
         case DiscoveryDecision::Missing:
             UpdateTray(L"DFGT Control - wheel disconnected");
             return true;
-        case DiscoveryDecision::SwitchCandidate:
-            UpdateTray(L"DFGT Control - compatibility mode; native mode required");
-            return true;
+        case DiscoveryDecision::SwitchCandidate: {
+            if (!labNativeSwitch_) {
+                UpdateTray(L"DFGT Control - compatibility mode; native mode required");
+                return true;
+            }
+            dfgt::ipc::control::Status status{};
+            if (FAILED(control_.GetStatus(status)) ||
+                status.state != dfgt::ipc::control::DeviceState::Disconnected ||
+                status.connected || status.ffbClientConnected ||
+                !safetyGate_.AllowNativeSwitch(true, true)) {
+                BlockAutomation(L"DFGT Control - native switch refused; automation blocked");
+                return false;
+            }
+            UpdateTray(L"DFGT Control - lab native switch in progress");
+            const auto switched = dfgt::native_mode::SwitchReference(
+                discovery.path, discovery.location);
+            if (switched.state != dfgt::native_mode::TransitionState::Verified) {
+                BlockAutomation(L"DFGT Control - native switch unconfirmed; automation blocked");
+                return false;
+            }
+            const auto verified = dfgt::agent::DiscoverWheel();
+            if (verified.decision != DiscoveryDecision::NativeReady ||
+                verified.path != switched.nativePath ||
+                !dfgt::native_mode::SameLocation(discovery.location, verified.location) ||
+                FAILED(control_.GetStatus(status)) ||
+                status.state != dfgt::ipc::control::DeviceState::Disconnected ||
+                status.connected || status.ffbClientConnected) {
+                BlockAutomation(L"DFGT Control - post-switch verification failed; automation blocked");
+                return false;
+            }
+            discovery = verified;
+            break;
+        }
         case DiscoveryDecision::Ambiguous:
             UpdateTray(L"DFGT Control - multiple wheel interfaces; not attached");
             return true;
@@ -261,7 +293,8 @@ private:
             return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
         auto result = control_.Connect();
         if (SUCCEEDED(result)) return result;
-        if (!safetyGate_.AllowLaunch(result)) return result;
+        // Lab runs require a manually started broker; do not silently launch one.
+        if (labNativeSwitch_ || !safetyGate_.AllowLaunch(result)) return result;
         const auto broker =
             ModuleDirectory() + L"\\DfgtFfbBroker.exe";
         STARTUPINFOW startup{};
@@ -481,7 +514,7 @@ private:
     }
 
 public:
-    AgentApp() {
+    explicit AgentApp(bool labNativeSwitch) : labNativeSwitch_(labNativeSwitch) {
         instanceApp_ = this;
     }
 
@@ -495,6 +528,7 @@ private:
     HWND window_{nullptr};
     HWINEVENTHOOK hook_{nullptr};
     NOTIFYICONDATAW tray_{};
+    bool labNativeSwitch_{false};
     bool attached_{false};
     dfgt::agent::BrokerSafetyGate safetyGate_;
     dfgt::agent::ControlClient control_;
@@ -509,8 +543,11 @@ private:
 int WINAPI wWinMain(
     HINSTANCE instance,
     HINSTANCE,
-    PWSTR,
+    PWSTR commandLine,
     int) {
+    const std::wstring_view option(commandLine ? commandLine : L"");
+    const bool labNativeSwitch = option == L"--lab-native-switch";
+    if (!option.empty() && !labNativeSwitch) return 2;
     const auto mutex = CreateMutexW(
         nullptr,
         TRUE,
@@ -522,7 +559,7 @@ int WINAPI wWinMain(
     }
     winrt::init_apartment(
         winrt::apartment_type::single_threaded);
-    AgentApp application;
+    AgentApp application(labNativeSwitch);
     const auto result = application.Run(instance);
     CloseHandle(mutex);
     return result;

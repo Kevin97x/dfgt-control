@@ -89,6 +89,7 @@ add_executable(DfgtAgent WIN32
     agent/ControlClient.cpp
     agent/DeviceDiscovery.cpp
     shared/NativeDeviceDiscovery.cpp
+    shared/NativeModeTransition.cpp
     agent/ProfileStore.cpp
     agent/DfgtAgent.rc)
 target_include_directories(DfgtAgent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
@@ -172,7 +173,7 @@ target_link_libraries(DfgtHidCapabilities PRIVATE hid setupapi)
 set_target_properties(DfgtHidCapabilities PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # Opt-in one-shot lab probe; not installed or automatically executed.
-add_executable(DfgtNativeModeProbe tests/NativeModeProbe.cpp shared/NativeDeviceDiscovery.cpp)
+add_executable(DfgtNativeModeProbe tests/NativeModeProbe.cpp shared/NativeDeviceDiscovery.cpp shared/NativeModeTransition.cpp)
 target_compile_features(DfgtNativeModeProbe PRIVATE cxx_std_20)
 target_compile_definitions(DfgtNativeModeProbe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(DfgtNativeModeProbe PRIVATE /W4 /WX /permissive- /guard:cf)

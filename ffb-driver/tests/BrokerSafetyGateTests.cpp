@@ -38,6 +38,15 @@ int main() {
     faultAtStartup.Block();
     if (faultAtStartup.MarkReady() || faultAtStartup.AllowLaunch(missing) ||
         faultAtStartup.AllowsProfiles()) return 8;
-    std::cout << "Agent one-shot launch and automation gate checks passed\n";
+    BrokerSafetyGate switching;
+    if (switching.AllowNativeSwitch(true, true) ||
+        !switching.BeginStartup() || switching.AllowNativeSwitch(true, true) ||
+        !switching.MarkReady() || switching.AllowNativeSwitch(false, true) ||
+        switching.AllowNativeSwitch(true, false) ||
+        !switching.AllowNativeSwitch(true, true) ||
+        switching.AllowNativeSwitch(true, true)) return 9;
+    switching.Block();
+    if (switching.AllowNativeSwitch(true, true)) return 10;
+    std::cout << "Agent one-shot launch, native-switch and automation gate checks passed\n";
     return 0;
 }
