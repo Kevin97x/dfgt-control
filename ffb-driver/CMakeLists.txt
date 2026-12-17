@@ -36,7 +36,7 @@ target_link_libraries(DfgtFfbComSmoke PRIVATE dxguid)
 set_target_properties(DfgtFfbComSmoke PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_executable(DfgtFfbBroker broker/DfgtFfbBroker.cpp)
+add_executable(DfgtFfbBroker broker/DfgtFfbBroker.cpp shared/NativeDeviceDiscovery.cpp shared/NativeModeTransition.cpp)
 target_compile_features(DfgtFfbBroker PRIVATE cxx_std_20)
 target_compile_definitions(DfgtFfbBroker PRIVATE
     UNICODE
@@ -45,7 +45,7 @@ target_compile_definitions(DfgtFfbBroker PRIVATE
     NOMINMAX)
 target_compile_options(DfgtFfbBroker PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtFfbBroker PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
-target_link_libraries(DfgtFfbBroker PRIVATE hid advapi32)
+target_link_libraries(DfgtFfbBroker PRIVATE hid advapi32 setupapi cfgmgr32)
 set_target_properties(DfgtFfbBroker PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
@@ -89,7 +89,6 @@ add_executable(DfgtAgent WIN32
     agent/ControlClient.cpp
     agent/DeviceDiscovery.cpp
     shared/NativeDeviceDiscovery.cpp
-    shared/NativeModeTransition.cpp
     agent/ProfileStore.cpp
     agent/DfgtAgent.rc)
 target_include_directories(DfgtAgent PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
@@ -199,12 +198,12 @@ target_link_options(DfgtStopSequenceTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMP
 add_test(NAME stop-sequence-fault-injection COMMAND DfgtStopSequenceTests)
 
 # Real broker session loop, private pipes and an inert fake device.
-add_executable(DfgtBrokerSessionFaultTests tests/BrokerSessionFaultTests.cpp)
+add_executable(DfgtBrokerSessionFaultTests tests/BrokerSessionFaultTests.cpp shared/NativeDeviceDiscovery.cpp shared/NativeModeTransition.cpp)
 target_compile_features(DfgtBrokerSessionFaultTests PRIVATE cxx_std_20)
 target_compile_definitions(DfgtBrokerSessionFaultTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(DfgtBrokerSessionFaultTests PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtBrokerSessionFaultTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
-target_link_libraries(DfgtBrokerSessionFaultTests PRIVATE hid advapi32)
+target_link_libraries(DfgtBrokerSessionFaultTests PRIVATE hid advapi32 setupapi cfgmgr32)
 add_test(NAME broker-session-fault-injection COMMAND DfgtBrokerSessionFaultTests)
 set_tests_properties(broker-session-fault-injection PROPERTIES TIMEOUT 20)
 

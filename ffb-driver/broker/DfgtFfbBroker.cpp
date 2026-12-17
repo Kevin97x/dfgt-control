@@ -24,6 +24,7 @@
 #include "../shared/OverlappedPipe.h"
 #include "../shared/TimingSamples.h"
 #include "../shared/ConstantReportCache.h"
+#include "../shared/NativeModeTransition.h"
 
 namespace {
 
@@ -54,6 +55,33 @@ public:
     void EnableLabOverlappedOutput(bool enabled) noexcept {
         labOverlappedOutput_ = enabled;
         if (enabled) EnableNoForceOutput(true);
+    }
+
+    bool NativeSwitchAllowed() const noexcept { return noForceOutput_; }
+
+    // Only called under the broker device mutex, with no established game
+    // session or open HID handle. Native transition output is a separate,
+    // strict reference sequence, not a bypass for arbitrary effect reports.
+    HRESULT InitializeNative(const wchar_t* path) {
+        using namespace dfgt::native_mode;
+        if (!NativeSwitchAllowed() || IsOpen()) return E_ACCESSDENIED;
+        std::vector<Candidate> candidates;
+        if (!Scan(candidates) || candidates.size() != 1 ||
+            candidates[0].path != path || candidates[0].pid != 0xC294 ||
+            candidates[0].location.empty())
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        const auto switched = SwitchReference(candidates[0].path, candidates[0].location);
+        if (switched.state != TransitionState::Verified)
+            return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+        // Reconfirm the exact verified native path before acquiring it.
+        std::vector<Candidate> fresh;
+        ReferenceProfile profile{};
+        if (!Scan(fresh) || fresh.size() != 1 || fresh[0].pid != 0xC29A ||
+            fresh[0].path != switched.nativePath ||
+            !SameLocation(fresh[0].location, candidates[0].location) ||
+            !ReadProfile(fresh[0], profile) || !IsReferenceNative(profile))
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        return Open(switched.nativePath.c_str());
     }
 
     HRESULT Open(const wchar_t* path) noexcept {
@@ -477,6 +505,8 @@ struct BrokerState final {
     HidDevice device;
     bool ffbClientConnected{false};
     bool controlClientConnected{false};
+    bool parked{false};
+    bool nativeSwitchAttempted{false};
     std::uint32_t failSafeCount{0};
     HRESULT lastResult{S_OK};
     // Sticky for this broker process, protected by mutex.
@@ -572,6 +602,7 @@ HRESULT ProcessMessage(
     case Command::Open: {
         // A second Open must not clear an already active force lease.
         if (opened) return E_INVALIDARG;
+        if (state.parked) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
         if (message.devicePath[dfgt::ipc::DevicePathCharacters - 1] != L'\0') {
             return E_INVALIDARG;
         }
@@ -1064,7 +1095,8 @@ HRESULT ProcessControlRequest(
         break;
     case Command::AttachDevice:
         if (request.devicePath[
-                dfgt::ipc::DevicePathCharacters - 1] != L'\0') {
+                dfgt::ipc::DevicePathCharacters - 1] != L'\0' ||
+                request.devicePath[0] == L'\0') {
             result = E_INVALIDARG;
         } else if (!state.device.IsOpen()) {
             result = state.device.Open(request.devicePath);
@@ -1072,9 +1104,39 @@ HRESULT ProcessControlRequest(
                 LatchFailureLocked(state, result);
                 LatchFailureLocked(state, state.device.StopAll());
             }
+            if (SUCCEEDED(result)) state.parked = false;
         }
         break;
+    case Command::InitializeNative:
+        if (!state.device.NativeSwitchAllowed())
+            return E_ACCESSDENIED;
+        if (state.ffbClientConnected || state.device.IsOpen())
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        if (state.nativeSwitchAttempted)
+            return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+        if (request.devicePath[0] == L'\0' ||
+            request.devicePath[dfgt::ipc::DevicePathCharacters - 1] != L'\0')
+            return E_INVALIDARG;
+        state.nativeSwitchAttempted = true;
+        result = state.device.InitializeNative(request.devicePath);
+        if (FAILED(result)) {
+            LatchFailureLocked(state, result);
+            if (state.device.IsOpen()) LatchFailureLocked(state, state.device.StopAll());
+        } else {
+            state.parked = false;
+        }
+        break;
+    case Command::ParkWheel:
+        // Refuse rather than interfere with a game. On success no game may
+        // re-open the wheel until an explicit control attachment succeeds.
+        if (state.ffbClientConnected)
+            return HRESULT_FROM_WIN32(ERROR_BUSY);
+        state.parked = true;
+        result = state.device.Close();
+        LatchFailureLocked(state, result);
+        break;
     case Command::ApplyProfile:
+        if (state.parked) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
         result = state.device.ApplyProfile(request.profile);
         // Invalid profiles and absent hardware are normal request errors.
         if (FAILED(result) && result != E_INVALIDARG && state.device.IsOpen()) {
@@ -1176,8 +1238,11 @@ void RunControlServer(
                        L"\"sequence\":" << request.sequence
                     << L",\"command\":"
                     << static_cast<std::uint32_t>(request.command)
-                    << L",\"result\":" << result << L"}\n"
-                    << std::flush;
+                    << L",\"result\":" << result
+                    << L",\"deviceState\":" << static_cast<std::uint32_t>(response.status.state)
+                    << L",\"lastResult\":" << response.status.lastResult
+                    << L",\"connected\":" << response.status.connected
+                    << L"}\n" << std::flush;
             }
         }
 

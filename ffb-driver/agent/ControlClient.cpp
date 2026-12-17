@@ -62,6 +62,24 @@ HRESULT ControlClient::AttachDevice(
     return Exchange(request, response);
 }
 
+HRESULT ControlClient::InitializeNative(const std::wstring& path) noexcept {
+    if (path.empty() || path.size() >= dfgt::ipc::DevicePathCharacters)
+        return E_INVALIDARG;
+    dfgt::ipc::control::Request request{};
+    dfgt::ipc::control::Response response{};
+    request.command = dfgt::ipc::control::Command::InitializeNative;
+    if (wcsncpy_s(request.devicePath, path.c_str(), _TRUNCATE) != 0)
+        return E_INVALIDARG;
+    return Exchange(request, response);
+}
+
+HRESULT ControlClient::ParkWheel() noexcept {
+    dfgt::ipc::control::Request request{};
+    dfgt::ipc::control::Response response{};
+    request.command = dfgt::ipc::control::Command::ParkWheel;
+    return Exchange(request, response);
+}
+
 HRESULT ControlClient::ApplyProfile(
     const dfgt::ipc::control::Profile& profile) noexcept {
     dfgt::ipc::control::Request request{};

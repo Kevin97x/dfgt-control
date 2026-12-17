@@ -18,6 +18,8 @@ public:
     [[nodiscard]] bool Connected() const noexcept;
 
     HRESULT AttachDevice(const std::wstring& path) noexcept;
+    HRESULT InitializeNative(const std::wstring& path) noexcept;
+    HRESULT ParkWheel() noexcept;
     HRESULT ApplyProfile(
         const dfgt::ipc::control::Profile& profile) noexcept;
     HRESULT EmergencyStop() noexcept;

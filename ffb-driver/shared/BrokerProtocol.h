@@ -66,6 +66,8 @@ enum class Command : std::uint32_t {
     ApplyProfile = 4,
     EmergencyStop = 5,
     DetachDevice = 6,
+    InitializeNative = 7, // opt-in no-force lab broker only
+    ParkWheel = 8,        // deliberate idle release; no game Open until attach
 };
 
 enum class DeviceState : std::uint32_t {

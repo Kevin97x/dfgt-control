@@ -13,7 +13,6 @@
 #include "ControlClient.h"
 #include "BrokerSafetyGate.h"
 #include "DeviceDiscovery.h"
-#include "../shared/NativeModeTransition.h"
 #include <string_view>
 #include "ProfileStore.h"
 
@@ -26,6 +25,8 @@ constexpr UINT_PTR kMaintenanceTimer = 2;
 constexpr UINT kMenuOpen = 1001;
 constexpr UINT kMenuEmergencyStop = 1002;
 constexpr UINT kMenuExit = 1003;
+constexpr UINT kMenuPark = 1004;
+constexpr UINT kMenuReconnect = 1005;
 constexpr wchar_t kWindowClass[] = L"DfgtControl.Agent.Window";
 
 std::wstring ModuleDirectory() {
@@ -211,24 +212,21 @@ private:
                 return false;
             }
             UpdateTray(L"DFGT Control - lab native switch in progress");
-            const auto switched = dfgt::native_mode::SwitchReference(
-                discovery.path, discovery.location);
-            if (switched.state != dfgt::native_mode::TransitionState::Verified) {
-                BlockAutomation(L"DFGT Control - native switch unconfirmed; automation blocked");
+            // Broker serializes verification, both reports and native open
+            // against its FFB endpoint. The agent no longer writes to HID.
+            if (FAILED(control_.InitializeNative(discovery.path))) {
+                BlockAutomation(L"DFGT Control - native initialization failed; automation blocked");
                 return false;
             }
-            const auto verified = dfgt::agent::DiscoverWheel();
-            if (verified.decision != DiscoveryDecision::NativeReady ||
-                verified.path != switched.nativePath ||
-                !dfgt::native_mode::SameLocation(discovery.location, verified.location) ||
-                FAILED(control_.GetStatus(status)) ||
-                status.state != dfgt::ipc::control::DeviceState::Disconnected ||
-                status.connected || status.ffbClientConnected) {
-                BlockAutomation(L"DFGT Control - post-switch verification failed; automation blocked");
+            if (FAILED(control_.GetStatus(status)) || !status.connected ||
+                status.state == dfgt::ipc::control::DeviceState::Faulted ||
+                status.state == dfgt::ipc::control::DeviceState::FailSafe) {
+                BlockAutomation(L"DFGT Control - post-switch status failed; automation blocked");
                 return false;
             }
-            discovery = verified;
-            break;
+            attached_ = true;
+            ApplyForegroundProfile();
+            return safetyGate_.AllowsProfiles();
         }
         case DiscoveryDecision::Ambiguous:
             UpdateTray(L"DFGT Control - multiple wheel interfaces; not attached");
@@ -270,6 +268,7 @@ private:
             BlockAutomation(L"DFGT Control - wheel lost; automation blocked");
             return;
         }
+        if (paused_) return;
         if (!attached_) {
             DiscoverAndAttach();
             if (!attached_ || !safetyGate_.AllowsProfiles()) return;
@@ -362,6 +361,54 @@ private:
         }
     }
 
+    void ShowRecoveryInstructions() {
+        MessageBoxW(window_,
+            L"Automatic operation is blocked. Close all games and disconnect "
+            L"external motor power before investigating. Do not reconnect or "
+            L"restart the software until the cause is understood. A broker fault "
+            L"or emergency stop cannot be reset from this menu.",
+            L"DFGT Control - recovery required", MB_OK | MB_ICONWARNING);
+    }
+
+    void ParkWheel() {
+        if (!safetyGate_.AllowsProfiles()) {
+            ShowRecoveryInstructions();
+            return;
+        }
+        const auto result = control_.ParkWheel();
+        if (result == HRESULT_FROM_WIN32(ERROR_BUSY)) {
+            MessageBoxW(window_, L"Close the game before disconnecting the wheel.",
+                L"DFGT Control", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        if (FAILED(result)) {
+            BlockAutomation(L"DFGT Control - disconnect failed; automation blocked");
+            return;
+        }
+        paused_ = true;
+        attached_ = false;
+        activeProfile_.clear();
+        UpdateTray(L"DFGT Control - safely disconnected; reconnect from menu");
+    }
+
+    void ReconnectWheel() {
+        if (!safetyGate_.AllowsProfiles()) {
+            ShowRecoveryInstructions();
+            return;
+        }
+        if (attached_) return;
+        dfgt::ipc::control::Status status{};
+        if (FAILED(control_.GetStatus(status)) ||
+            status.state == dfgt::ipc::control::DeviceState::Faulted ||
+            status.state == dfgt::ipc::control::DeviceState::FailSafe ||
+            status.ffbClientConnected) {
+            BlockAutomation(L"DFGT Control - reconnect refused; automation blocked");
+            return;
+        }
+        paused_ = false;
+        DiscoverAndAttach();
+    }
+
     void OpenUserInterface() {
         const auto application =
             ModuleDirectory() + L"\\DfgtControl.exe";
@@ -383,6 +430,9 @@ private:
             MF_STRING,
             kMenuEmergencyStop,
             L"Emergency stop");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, kMenuPark, L"Disconnect wheel safely");
+        AppendMenuW(menu, MF_STRING, kMenuReconnect, L"Reconnect wheel");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
         SetForegroundWindow(window_);
@@ -454,6 +504,12 @@ private:
                     : L"DFGT Control - stop failed; disconnect motor power");
                 break;
             }
+            case kMenuPark:
+                ParkWheel();
+                break;
+            case kMenuReconnect:
+                ReconnectWheel();
+                break;
             case kMenuExit:
                 PostQuitMessage(0);
                 break;
@@ -530,6 +586,7 @@ private:
     NOTIFYICONDATAW tray_{};
     bool labNativeSwitch_{false};
     bool attached_{false};
+    bool paused_{false};
     dfgt::agent::BrokerSafetyGate safetyGate_;
     dfgt::agent::ControlClient control_;
     dfgt::agent::ProfileStore store_;

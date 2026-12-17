@@ -15,6 +15,9 @@ struct FakeDevice {
     unsigned stopCalls{};
     unsigned rangeCalls{};
     unsigned openCalls{};
+    unsigned nativeCalls{};
+    bool allowNative{true};
+    HRESULT nativeResult{S_OK};
     unsigned pollCalls{};
     unsigned idlePollCalls{};
     HRESULT pollResult{S_OK};
@@ -25,6 +28,12 @@ struct FakeDevice {
     std::array<HRESULT, 4> ranges{};
 
     bool IsOpen() const noexcept { return open; }
+    bool NativeSwitchAllowed() const noexcept { return allowNative; }
+    HRESULT InitializeNative(const wchar_t*) noexcept {
+        ++nativeCalls;
+        if (SUCCEEDED(nativeResult)) open = true;
+        return nativeResult;
+    }
     HRESULT Open(const wchar_t*) noexcept { ++openCalls; open = true; return S_OK; }
     HRESULT PollRangeLock(bool allowRangeForce = true) noexcept {
         ++pollCalls;
@@ -70,6 +79,8 @@ struct FakeState {
     FakeDevice device;
     bool ffbClientConnected{};
     bool controlClientConnected{};
+    bool parked{};
+    bool nativeSwitchAttempted{};
     std::uint32_t failSafeCount{};
     HRESULT lastResult{S_OK};
     HRESULT faultLatch{S_OK};
@@ -292,7 +303,7 @@ bool RunLatchChecks(bool emergency) {
             != expected || opened || active) return false;
     }
     for (const auto command : {Control::AttachDevice, Control::ApplyProfile,
-                               Control::DetachDevice}) {
+                               Control::DetachDevice, Control::InitializeNative, Control::ParkWheel}) {
         request.command = command;
         if (ProcessControlRequest(request, state) != expected) return false;
     }
@@ -397,6 +408,59 @@ bool RunIdleHealth() {
         state.device.openCalls == 0 && state.device.profileCalls == 0 &&
         state.device.constantCalls == 0 && state.device.rangeCalls == 0;
 }
+bool RunNativeAndPark() {
+    using Control = dfgt::ipc::control::Command;
+    FakeState state;
+    dfgt::ipc::control::Request request{};
+    request.command = Control::InitializeNative;
+    request.devicePath[0] = L'x';
+    state.device.allowNative = false;
+    if (ProcessControlRequest(request, state) != E_ACCESSDENIED ||
+        state.nativeSwitchAttempted || state.device.nativeCalls) return false;
+    state.device.allowNative = true;
+    state.ffbClientConnected = true;
+    if (ProcessControlRequest(request, state) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
+        state.nativeSwitchAttempted || state.device.nativeCalls) return false;
+    request.command = Control::ParkWheel;
+    if (ProcessControlRequest(request, state) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
+        state.parked || state.device.closeCalls) return false;
+    state.ffbClientConnected = false;
+    request.command = Control::InitializeNative;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        !state.nativeSwitchAttempted || state.device.nativeCalls != 1 ||
+        !state.device.open || state.parked) return false;
+    request.command = Control::ParkWheel;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        !state.parked || state.device.open || state.device.closeCalls != 1) return false;
+    bool opened = false, forceActive = false;
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, forceActive, false)
+        != HRESULT_FROM_WIN32(ERROR_NOT_READY) || opened || forceActive ||
+        state.device.openCalls) return false;
+    request.command = Control::ApplyProfile;
+    if (ProcessControlRequest(request, state) != HRESULT_FROM_WIN32(ERROR_NOT_READY) ||
+        state.device.profileCalls) return false;
+    request.command = Control::InitializeNative;
+    if (ProcessControlRequest(request, state) != HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) ||
+        state.device.nativeCalls != 1 || !state.parked) return false;
+    request.command = Control::AttachDevice;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        state.parked || !state.device.open || state.device.openCalls != 1) return false;
+
+    FakeState failed;
+    failed.device.nativeResult = E_FAIL;
+    request.command = Control::InitializeNative;
+    if (ProcessControlRequest(request, failed) != E_FAIL ||
+        failed.faultLatch != E_FAIL || !failed.nativeSwitchAttempted ||
+        failed.device.nativeCalls != 1) return false;
+    failed.device.nativeResult = S_OK;
+    if (ProcessControlRequest(request, failed) != E_FAIL ||
+        failed.device.nativeCalls != 1) return false;
+    request.command = Control::ParkWheel;
+    if (ProcessControlRequest(request, failed) != E_FAIL || failed.device.closeCalls)
+        return false;
+    request.command = Control::AttachDevice;
+    return ProcessControlRequest(request, failed) == E_FAIL && !failed.device.openCalls;
+}
 }
 
 int main() {
@@ -418,6 +482,10 @@ int main() {
         std::cerr << "Idle device health scenario failed\n";
         return 4;
     }
-    std::cout << "Eleven session, two fault latch, two reconnect and idle health scenarios passed\n";
+    if (!RunNativeAndPark()) {
+        std::cerr << "Native transition and park scenario failed\n";
+        return 5;
+    }
+    std::cout << "Eleven session, two fault latch, two reconnect, idle health and native/park scenarios passed\n";
     return 0;
 }
