@@ -93,3 +93,19 @@ ranges or suppress faults. All previous thresholds and distinct pedal
 requirements remain. No automatic reacquisition or output changes.
 CI pending; repeat only with current motor-off approval and known
 reviewed no-force broker. Do not infer input latency from these reads.
+
+### Guided capture results
+
+Hosted #123 (50136502844) passed 14/14 CTest targets per architecture
+and disposable installation lifecycle. Local e73b999 built both
+inventory executables. Guided x64/x86 captures confirm independent
+full-range steering and pedals with matching slot assignments.
+Initial neutral after warmup and all cardinal POV directions pass.
+Cumulative button coverage 20/21 per bitness; operator reports a
+known defective physical button, exact identity pending. x86 final
+neutral recorded button index 6 at least once. See INPUT-MAPPING.md
+for exact masks and remaining uncertainty. Strict overall results
+remain false; do not lower or override the criteria. Obtain current
+x86 broker log and clarify button observations before claiming
+complete input qualification. Further full axis sweeps are not
+necessary merely to reproduce the now-established mapping.

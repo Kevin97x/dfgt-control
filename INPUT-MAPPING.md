@@ -118,3 +118,38 @@ respectively; missing DirectInput indices 11,13,14,17 in both and
 20 additionally on x86. Do not equate indices with physical labels
 without explicit verification. Overall qualification failed in both
 runs. No physical force measured. Further manual capture required.
+
+### Guided DirectInput capture, 2026-12-17
+
+Local e73b999, same installed Alpha 2 registration and explicitly
+approved motor-off setup. Both x64 and x86 manual captures now cover
+X steering, Rz accelerator and Y brake independently over the full
+declared 0..65535 range. During each isolated sweep the other two
+axes remained unchanged. Initial neutral passed after the separate
+warmup in both runs. Final steering center and released pedal values
+were within the existing tolerance in both runs. Both captured all
+four cardinal POV directions and neutral.
+
+| Observation | x64 | x86 |
+| --- | --- | --- |
+| Steering / accelerator / brake span | 65535 / 65535 / 65535 | 65535 / 65535 / 65535 |
+| Button mask | 1571839 (19/21) | 2096127 (20/21) |
+| Missing button indices | 11, 20 | 11 |
+| POV mask | 341 | 373 |
+| Final neutral button mask | 0 | 32 (index 6 observed) |
+| Overall strict qualification | false | false |
+
+Index 20 was seen in an earlier x64 capture; operator confirmed the
+horn was pressed too late in this x64 run. Cumulative x64 coverage is
+20/21, matching current x86 coverage. Operator reports one known
+nonworking physical button, but its identity has not been explicitly
+confirmed. Index 11 is the sole still-unobserved button in either
+architecture; historical HID mapping suggests R3, not proof of cause.
+The x86 final-neutral failure was due to button 6 being observed at
+least once, not an axis-center failure; whether manually pressed or
+an unsolicited signal is unknown. Retain the strict 21-button and
+neutral criteria. No complete input qualification, release or game
+compatibility claim. Both captures report no effect creation/start;
+the supplied current x64 broker log confirms successful open, two
+stops, close, zero constants and clean disconnect. Current x86 broker
+log not yet supplied. No force fidelity measured.

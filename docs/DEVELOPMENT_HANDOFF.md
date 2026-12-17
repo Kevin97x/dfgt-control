@@ -374,3 +374,21 @@ capture windows and live feedback to separate manual coverage from
 runtime discrepancies. No changed shipping code, no lowered thresholds.
 Confirm actual control movements and inspect fresh output before
 diagnosing architecture-specific defects. CI pending.
+
+## 16. Guided input results
+
+Hosted #123 passed 14/14 tests per architecture and disposable
+installation. Local e73b999 guided captures confirm X steering,
+Rz accelerator and Y brake, all independent and spanning 0..65535
+on x64 and x86. D-pad coverage complete. Cumulative 20/21 buttons
+per architecture; only index 11 unseen. Owner reports one known
+nonworking button but has not identified it. Horn missed in the
+latest x64 run due to late press, observed previously. x86 final
+neutral saw button 6, so both strict overall results remain false.
+Do not classify the button as a driver defect or known hardware
+fault without clarification; retain criteria. Current x64 broker
+session verified clean with zero constants; obtain latest x86 log.
+This is evidence for the installed Alpha 2 input path, not physical
+FFB or the uninstalled review provider. No code change in this
+evidence update. Next: resolve remaining button observations and
+review production integration and physical test gates.
