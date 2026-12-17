@@ -541,6 +541,8 @@ HRESULT ProcessMessage(
         auto result = S_OK;
         if (!state.device.IsOpen()) {
             result = state.device.Open(message.devicePath);
+            // Open can fail during its initial stop, leaving a valid handle.
+            if (state.device.IsOpen()) LatchFailureLocked(state, result);
         }
         opened = SUCCEEDED(result);
         state.ffbClientConnected = opened;
@@ -578,7 +580,10 @@ HRESULT ProcessMessage(
         if (!opened) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         {
             const auto result = state.device.SetRange(message.value);
-            LatchFailureLocked(state, result);
+            if (FAILED(result) && result != E_INVALIDARG) {
+                LatchFailureLocked(state, result);
+                forceActive = true; // output state is uncertain; force cleanup
+            }
             state.lastResult = result;
             return result;
         }
@@ -1011,12 +1016,16 @@ HRESULT ProcessControlRequest(
             result = E_INVALIDARG;
         } else if (!state.device.IsOpen()) {
             result = state.device.Open(request.devicePath);
+            if (state.device.IsOpen()) LatchFailureLocked(state, result);
         }
         break;
     case Command::ApplyProfile:
         result = state.device.ApplyProfile(request.profile);
-        // Invalid profile data is rejected before device output.
-        if (result != E_INVALIDARG) LatchFailureLocked(state, result);
+        // Invalid profiles and absent hardware are normal request errors.
+        if (FAILED(result) && result != E_INVALIDARG && state.device.IsOpen()) {
+            LatchFailureLocked(state, result);
+            LatchFailureLocked(state, state.device.StopAll());
+        }
         break;
     case Command::EmergencyStop:
         result = state.device.StopAll();
