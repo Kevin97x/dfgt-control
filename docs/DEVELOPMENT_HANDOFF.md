@@ -294,3 +294,18 @@ also excludes idle gating. See PERFORMANCE.md for cost and timing.
 Next validate mixed game workloads and delayed responses under contention
 before considering idle enablement. Retain the separate physical approval
 gate and compare with OEM behavior before claiming compatibility.
+
+## 11. Independent review follow-up (2026-12-17)
+
+Remote ac267c7 / build 117 is the confirmed starting point. Codex was
+interrupted by its usage limit before completing the next task. The
+subsequent browser-assisted change addresses status inconsistency and
+missing/invalid provider replies using a shared transaction deadline and
+disconnect on uncertain framing. Normal negative ACK cleanup retained.
+See architecture and validation notes; CI required. Browser session has
+no access to the live local worktree, so check for uncommitted changes
+or local commits before synchronizing. Do not discard them. After CI,
+measure active timings/CPU again and verify deadline budgets under
+representative workloads. No physical or production readiness claim.
+Idle scheduler, report deduplication and overlapped HID remain gated;
+a blocked HID driver can still delay physical cleanup.

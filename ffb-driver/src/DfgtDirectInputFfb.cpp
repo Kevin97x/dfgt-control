@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../shared/BrokerProtocol.h"
+#include "../shared/OverlappedPipe.h"
 #ifdef DFGT_TIMING_LAB
 #include "../shared/FastStartGate.h"
 #endif
@@ -158,7 +159,7 @@ public:
                 0,
                 nullptr,
                 OPEN_EXISTING,
-                0,
+                FILE_FLAG_OVERLAPPED,
                 nullptr);
             if (pipe_ == INVALID_HANDLE_VALUE) {
                 const auto error = GetLastError();
@@ -197,8 +198,12 @@ public:
         dfgt::ipc::Message message{};
         message.command = dfgt::ipc::Command::Close;
         auto result = SendLocked(message);
-        if (!CloseHandle(pipe_) && SUCCEEDED(result)) result = HRESULT_FROM_WIN32(GetLastError());
-        pipe_ = INVALID_HANDLE_VALUE;
+        if (pipe_ != INVALID_HANDLE_VALUE) {
+            if (!CloseHandle(pipe_) && SUCCEEDED(result))
+                result = HRESULT_FROM_WIN32(GetLastError());
+            pipe_ = INVALID_HANDLE_VALUE;
+        }
+        if (FAILED(result) && SUCCEEDED(Failure())) failure_ = result;
         return FAILED(Failure()) ? Failure() : result;
     }
 
@@ -266,7 +271,11 @@ private:
             active_ = false;
             if (SUCCEEDED(Failure())) {
                 failure_ = result;
-                if (command != Command::StopAll && command != Command::Open) {
+                // A valid negative ACK preserves framing: attempt StopAll.
+                // A transfer/protocol failure has already disconnected;
+                // the broker must perform its disconnect/lease cleanup.
+                if (pipe_ != INVALID_HANDLE_VALUE &&
+                    command != Command::StopAll && command != Command::Open) {
                     dfgt::ipc::Message cleanup{};
                     cleanup.command = Command::StopAll;
                     SendLocked(cleanup);
@@ -282,36 +291,59 @@ private:
         return FAILED(Failure()) ? Failure() : result;
     }
 
+    HRESULT InvalidatePipeLocked(HRESULT result) noexcept {
+        // Transfer() has drained any pending I/O before returning.
+        // Never send another frame on a stream with an uncertain reply.
+        active_ = false;
+        if (SUCCEEDED(Failure())) failure_ = result;
+        if (pipe_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(pipe_);
+            pipe_ = INVALID_HANDLE_VALUE;
+        }
+        return Failure();
+    }
+
     HRESULT SendLocked(dfgt::ipc::Message& message) noexcept {
         if (pipe_ == INVALID_HANDLE_VALUE) return DIERR_NOTINITIALIZED;
         message.sequence = ++sequence_;
-        DWORD written = 0;
-        const auto sent = WriteFile(pipe_, &message, sizeof(message), &written, nullptr);
-        if (!sent || written != sizeof(message)) {
-            const auto error = sent ? ERROR_INVALID_DATA : GetLastError();
-            LogDiagnostic("pipe write failed seq=%lu cmd=%lu bytes=%lu win32=%lu",
+        // Open is a non-force initialization operation. Give it more time
+        // than a regular request, whose budget is below the broker lease.
+        constexpr ULONGLONG kCommandBudgetMs = 250;
+        constexpr ULONGLONG kOpenBudgetMs = 1000;
+        const auto deadline = GetTickCount64() +
+            (message.command == dfgt::ipc::Command::Open ? kOpenBudgetMs : kCommandBudgetMs);
+        const auto check = [deadline]() noexcept -> DWORD {
+            return GetTickCount64() >= deadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
+        };
+        // One deadline across both frames, not a new budget for the reply.
+        // The reusable operation is serialized by mutex_. It drains on
+        // cancellation; there is no hard wall-clock guarantee if Windows
+        // cannot complete that cancellation.
+        auto error = operation_.Transfer(pipe_, true, &message,
+            static_cast<DWORD>(sizeof(message)), check);
+        if (error != ERROR_SUCCESS) {
+            LogDiagnostic("pipe write failed seq=%lu cmd=%lu win32=%lu",
                 static_cast<unsigned long>(message.sequence),
                 static_cast<unsigned long>(message.command),
-                static_cast<unsigned long>(written), static_cast<unsigned long>(error));
-            return HRESULT_FROM_WIN32(error);
+                static_cast<unsigned long>(error));
+            return InvalidatePipeLocked(HRESULT_FROM_WIN32(error));
         }
 
         dfgt::ipc::Response response{};
-        DWORD read = 0;
-        const auto received = ReadFile(pipe_, &response, sizeof(response), &read, nullptr);
-        if (!received || read != sizeof(response)) {
-            const auto error = received ? ERROR_INVALID_DATA : GetLastError();
-            LogDiagnostic("pipe read failed seq=%lu cmd=%lu bytes=%lu win32=%lu",
+        error = operation_.Transfer(pipe_, false, &response,
+            static_cast<DWORD>(sizeof(response)), check);
+        if (error != ERROR_SUCCESS) {
+            LogDiagnostic("pipe read failed seq=%lu cmd=%lu win32=%lu",
                 static_cast<unsigned long>(message.sequence),
                 static_cast<unsigned long>(message.command),
-                static_cast<unsigned long>(read), static_cast<unsigned long>(error));
-            return HRESULT_FROM_WIN32(error);
+                static_cast<unsigned long>(error));
+            return InvalidatePipeLocked(HRESULT_FROM_WIN32(error));
         }
         if (response.magic != dfgt::ipc::Magic ||
             response.version != dfgt::ipc::Version ||
             response.size != sizeof(response) ||
             response.sequence != message.sequence) {
-            return E_FAIL;
+            return InvalidatePipeLocked(HRESULT_FROM_WIN32(ERROR_INVALID_DATA));
         }
         LogDiagnostic("pipe response seq=%lu cmd=%lu result=0x%08lx",
             static_cast<unsigned long>(message.sequence),
@@ -336,6 +368,7 @@ private:
     }
 
     HANDLE pipe_{INVALID_HANDLE_VALUE};
+    dfgt::pipe::Operation operation_;
     std::mutex mutex_;
     bool active_{};
     std::atomic<HRESULT> failure_{S_OK};
@@ -540,6 +573,8 @@ public:
         if (!Matches(externalId) || state == nullptr || state->dwSize < sizeof(DIDEVICESTATE)) {
             return E_INVALIDARG;
         }
+        const auto failure = transport_.Failure();
+        if (FAILED(failure)) return failure;
         state->dwState = 0;
         if (paused_) state->dwState |= DIGFFS_PAUSED;
         if (actuatorsEnabled_) state->dwState |= DIGFFS_ACTUATORSON;

@@ -293,3 +293,21 @@ The explicit Build-Release Win32 target list also passed 13/13.
 The inert endpoint held a nonzero timer response until both status reads
 returned, then covered accepted and rejected replies and cleanup. No
 wheel, installation, registry or system timing changes were involved.
+
+## Provider transaction timeout and status consistency
+
+At ac267c7, hosted #117 (50052194007) passed 13/13 x64 and x86 tests,
+four COM activation/unload checks, and disposable installation lifecycle.
+Independent review found GetForceFeedbackState did not propagate the
+latched transport error and synchronous provider IPC could wait
+indefinitely. Add identical error propagation to both status APIs,
+overlapped sequential transactions with shared deadlines, and disconnect
+on transport/protocol ambiguity (no replay, broker cleanup remains).
+Extend both provider test configurations with missing constant ACK,
+wrong sequence, short reply and missing Close ACK cases. Verify first
+failure, disconnect, no new frames or rearm, and status error agreement.
+Retain existing well-framed rejected-ACK cleanup tests. Fake server
+dispatches actual broker command logic but does not model physical
+torque or full stalled HID behavior. Time bounds are test guardrails,
+not an OS real-time guarantee. CI pending; no local or powered test
+performed for this revision.

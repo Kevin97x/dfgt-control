@@ -184,3 +184,20 @@ Physical tests are release evidence but are never run unattended in CI.
 ## Performance engineering
 
 See [latency and performance engineering](PERFORMANCE.md) for measurement criteria, optimization targets and safety constraints.
+
+### Provider transaction deadlines
+
+The game-side provider uses a sequential overlapped named-pipe exchange
+under its existing transport mutex. The request and matching response
+share one 250 ms budget (1000 ms for the non-force Open handshake).
+These are host-side cancellation-request budgets, not hard realtime
+guarantees. A transfer error, short frame, or invalid response header/
+sequence invalidates the connection after pending I/O is drained; no
+subsequent frame or force replay is permitted on that uncertain stream.
+The broker's existing disconnect/lease cleanup handles uncertain
+device state. A well-framed negative HRESULT instead retains the
+existing explicit StopAll cleanup policy. Both status APIs surface the
+first latched transport failure. No wire protocol, lease, heartbeat
+interval, HID transport or output sequence change. Synchronous HID
+calls and cancellation drain may still block physical cleanup;
+software acknowledgement is not proof of torque cessation.

@@ -103,12 +103,14 @@ struct Endpoint : InertDevice {
     std::atomic<bool> holdSample{}, samplePending{};
     std::atomic<Command> fail{};
     std::atomic<bool> failClose{};
+    std::atomic<Command> dropReply{}, corruptReply{}, shortReply{};
+    std::atomic<bool> disconnected{};
     std::thread server;
 
     Endpoint() {
         Check(pipe != INVALID_HANDLE_VALUE, "private endpoint");
         testClient = CreateFileW(kBrokerPipe, GENERIC_READ | GENERIC_WRITE, 0,
-            nullptr, OPEN_EXISTING, 0, nullptr);
+            nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         Check(testClient != INVALID_HANDLE_VALUE, "test client");
         DWORD mode = PIPE_READMODE_MESSAGE;
         Check(SetNamedPipeHandleState(testClient, &mode, nullptr, nullptr) != 0, "message mode");
@@ -150,9 +152,14 @@ struct Endpoint : InertDevice {
                     ++closes;
                     if (failClose) reply.result = E_FAIL;
                 }
-                Check(WriteFile(pipe, &reply, sizeof(reply), &bytes, nullptr) &&
-                    bytes == sizeof(reply), "reply");
+                if (m.command == dropReply) continue;
+                if (m.command == corruptReply) ++reply.sequence;
+                const auto replyBytes = static_cast<DWORD>(
+                    m.command == shortReply ? sizeof(reply) - 1 : sizeof(reply));
+                Check(WriteFile(pipe, &reply, replyBytes, &bytes, nullptr) &&
+                    bytes == replyBytes, "reply");
             }
+            disconnected = true;
         });
     }
     ~Endpoint() {
@@ -392,6 +399,7 @@ void PendingSampleStatus(bool reject) {
     if (reject) {
         Await([&] { return !p.leased; }, "pending failure cleanup");
         Check(s.driver.GetEffectStatus(1, s.handle, &status) == E_ACCESSDENIED &&
+            s.driver.GetForceFeedbackState(1, &state) == E_ACCESSDENIED &&
             p.constants == count + 1 && s.End() == E_ACCESSDENIED, "pending failure latched");
         return;
     }
@@ -633,6 +641,42 @@ void LongDeadline() {
     Check(s.End() == S_OK && d.SetGain(1, 5000) == E_INVALIDARG, "closed identity");
 }
 
+void UncertainReply(unsigned scenario) {
+    Session s;
+    auto& p = s.endpoint;
+    const auto expected = HRESULT_FROM_WIN32(
+        scenario == 0 ? ERROR_TIMEOUT : ERROR_INVALID_DATA);
+    if (scenario == 0) p.dropReply = Command::Constant;
+    else if (scenario == 1) p.corruptReply = Command::Constant;
+    else p.shortReply = Command::Constant;
+    const auto begin = MeasureClock::now();
+    const auto result = s.driver.StartEffect(1, s.handle, 0, 1);
+    const auto elapsed = MeasureClock::now() - begin;
+    Check(result == expected && elapsed < 2s, "uncertain reply fails without indefinite wait");
+    if (scenario == 0) Check(elapsed >= 200ms, "timeout did not fire prematurely");
+    Await([&] { return p.disconnected.load(); }, "uncertain reply disconnects");
+    DWORD status{};
+    DIDEVICESTATE state{};
+    state.dwSize = sizeof(state);
+    Check(s.driver.GetEffectStatus(1, s.handle, &status) == expected &&
+        s.driver.GetForceFeedbackState(1, &state) == expected, "both status APIs preserve transport fault");
+    Check(s.driver.StartEffect(1, s.handle, 0, 1) == expected &&
+        s.End() == expected, "no rearm and first error preserved");
+    Check(p.constants == 1 && p.stops == 2 && !p.beats && !p.closes,
+        "no replay or new frame on uncertain stream");
+}
+
+void MissingCloseReply() {
+    Session s;
+    s.endpoint.dropReply = Command::Close;
+    const auto begin = MeasureClock::now();
+    Check(s.End() == HRESULT_FROM_WIN32(ERROR_TIMEOUT) &&
+        MeasureClock::now() - begin < 2s, "missing Close reply fails");
+    Await([&] { return s.endpoint.disconnected.load(); }, "Close timeout disconnects");
+    Check(s.endpoint.closes == 1 && s.endpoint.stops == 2 &&
+        !s.endpoint.constants, "Close never replayed");
+}
+
 void Failures() {
     {
         Session s;
@@ -641,7 +685,10 @@ void Failures() {
         Check(s.driver.DownloadEffect(1, 0, &s.handle, &s.e, DIEP_START) == S_OK, "heartbeat start");
         Await([&] { return s.endpoint.stops >= 3; }, "heartbeat cleanup");
         DWORD status{};
+        DIDEVICESTATE state{};
+        state.dwSize = sizeof(state);
         Check(s.driver.GetEffectStatus(1, s.handle, &status) == E_ACCESSDENIED &&
+            s.driver.GetForceFeedbackState(1, &state) == E_ACCESSDENIED &&
             s.endpoint.constants == 1 && s.endpoint.beats == 1, "heartbeat failure latched");
         Check(s.End() == E_ACCESSDENIED, "heartbeat failure preserved");
     }
@@ -715,6 +762,8 @@ int main(int argc, char** argv) {
         FastStartIsolation();
         LongDeadline();
         Failures();
+        for (unsigned scenario = 0; scenario < 3; ++scenario) UncertainReply(scenario);
+        MissingCloseReply();
         Check(DllCanUnloadNow() == S_OK, "unload");
     }
 }

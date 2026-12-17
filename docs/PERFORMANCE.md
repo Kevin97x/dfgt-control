@@ -601,3 +601,18 @@ before device processing. It cannot establish that writes are redundant
 on hardware or that skipping them preserves range and watchdog behavior.
 The CPU and traffic increase rules out enabling this clock by default.
 No game, physical latency or force fidelity inference follows.
+
+## Provider acknowledgement deadline follow-up
+
+Following ac267c7 (hosted build 117 passed 13/13 CTest targets per
+architecture), replace the provider's synchronous pipe request/reply
+with the already-tested sequential overlapped pipe helper and one
+deadline for both frames. 250 ms for ordinary commands and 1000 ms
+for non-force Open are conservative engineering starting budgets,
+not measured hardware guarantees. Cancellation is drained; no new
+frame follows an uncertain transfer. This addresses an unresponsive
+IPC peer, not the underlying synchronous HID call. Normal ACKs retain
+serial ordering; valid negative ACKs retain explicit stop cleanup.
+No timer cadence, HID report deduplication or production idle scheduler
+change. Measure active interval tails, status-call latency and CPU
+again after CI; no speedup is claimed for this correctness change.
