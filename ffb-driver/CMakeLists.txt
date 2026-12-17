@@ -282,3 +282,12 @@ add_test(NAME provider-integration COMMAND DfgtProviderIntegrationTests)
 set_tests_properties(provider-integration PROPERTIES TIMEOUT 60)
 add_test(NAME provider-scheduler COMMAND DfgtProviderSchedulerTests)
 set_tests_properties(provider-scheduler PROPERTIES TIMEOUT 35)
+
+# Exercise the real tray control client against a process-private pipe.
+add_executable(DfgtControlClientTests tests/ControlClientTests.cpp agent/ControlClient.cpp)
+target_compile_features(DfgtControlClientTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtControlClientTests PRIVATE DFGT_CONTROL_CLIENT_TEST UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtControlClientTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtControlClientTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME control-client-transaction-safety COMMAND DfgtControlClientTests)
+set_tests_properties(control-client-transaction-safety PROPERTIES TIMEOUT 20)

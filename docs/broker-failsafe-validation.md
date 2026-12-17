@@ -337,3 +337,22 @@ periodic-only constant, slow first constant and spring, and successful
 activation after idle exceeding the previous lease. The fake device
 does not measure physical output. Synchronous HID remains a known
 blocking limitation; no hard physical stop-time claim. CI pending.
+
+## Tray control transaction timeout
+
+Hosted #125 (50141880252) passed 14/14 tests per architecture and
+disposable installation lifecycle, including the first activation
+deadline scenarios. Review found the existing lab HID writer drains
+cancellation synchronously and cannot guarantee completion or torque
+cessation. Do not promote it yet. The tray's synchronous IPC could
+also hang behind a stalled broker. Reuse overlapped pipe exchanges
+for ControlClient with one budget across both frames, disconnect on
+transport/framing ambiguity, no automatic replay/reconnect. Keep
+the existing safety gate and valid busy deferral. Native transition
+uses a longer budget to account for its bounded verification loop.
+New tests use the actual client against private message pipes for
+valid status/busy/stop, short/wrong-sequence reply, missing status
+and missing stop ACK. No HID or real broker involved. CI pending.
+A client timeout does not cancel a broker-side command or establish
+physical stop. Control server and synchronous HID remain separate
+limitations.

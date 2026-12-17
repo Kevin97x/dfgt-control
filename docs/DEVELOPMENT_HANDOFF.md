@@ -412,3 +412,19 @@ messages, plus expired predispatch and ordinary activation after
 long idle. No physical or local Windows test in browser session.
 CI pending; synchronous HID and physical stopping are not bounded.
 No installation, merge, or release.
+
+## 18. Tray control IPC hardening
+
+Hosted #125 passed 14/14 CTest targets per architecture and disposable
+installation. Review of blocked HID confirms the lab cancellation
+drain is not a hard completion bound. Leave shipping HID transport
+and optimization experiments unchanged. Found unbounded synchronous
+tray control exchanges; reuse sequential overlapped pipe helper and
+disconnect on timeout or framing uncertainty. Budgets: 1 s status,
+2 s ordinary commands, 15 s explicit lab native initialization.
+No new retries or launch path. Existing gate blocks automation on
+failure; no claim that timeout stops the motor or broker command.
+Private-pipe tests verify exact request, valid busy deferral, stop ACK,
+short/incorrect reply, missing status/stop response and no reconnect.
+Win32 release build list updated. CI pending; no installation or
+physical test in this browser session.

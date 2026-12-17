@@ -1,6 +1,5 @@
 #include "ControlClient.h"
 #include "BrokerSafetyGate.h"
-#include "../shared/HidIoSafety.h"
 
 namespace dfgt::agent {
 
@@ -9,17 +8,21 @@ ControlClient::~ControlClient() {
 }
 
 HRESULT ControlClient::Connect() noexcept {
+    return ConnectTo(dfgt::ipc::ControlPipeName);
+}
+
+HRESULT ControlClient::ConnectTo(const wchar_t* name) noexcept {
     Close();
-    if (!WaitNamedPipeW(dfgt::ipc::ControlPipeName, 2000)) {
+    if (!WaitNamedPipeW(name, 2000)) {
         return HRESULT_FROM_WIN32(GetLastError());
     }
     pipe_ = CreateFileW(
-        dfgt::ipc::ControlPipeName,
+        name,
         GENERIC_READ | GENERIC_WRITE,
         0,
         nullptr,
         OPEN_EXISTING,
-        0,
+        FILE_FLAG_OVERLAPPED,
         nullptr);
     if (pipe_ == INVALID_HANDLE_VALUE) {
         return HRESULT_FROM_WIN32(GetLastError());
@@ -127,25 +130,27 @@ HRESULT ControlClient::Exchange(
         return HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
     }
     request.sequence = ++sequence_;
-    DWORD written = 0;
-    const BOOL wrote = WriteFile(
-        pipe_, &request, static_cast<DWORD>(sizeof(request)), &written, nullptr);
-    const DWORD writeError = wrote ? ERROR_SUCCESS : GetLastError();
-    const auto writeResult = dfgt::safety::ExactWriteResult(
-        wrote, written, static_cast<DWORD>(sizeof(request)), writeError);
-    if (FAILED(writeResult)) {
+    using dfgt::ipc::control::Command;
+    // A status poll must not hang the tray indefinitely. Mutations get
+    // extra time for the complete stop sequence. The explicitly isolated
+    // native switch has its own longer enumeration/transition budget.
+    // These are cancellation-request budgets, not physical stop bounds.
+    const DWORD budget = request.command == Command::GetStatus ? 1000u :
+        request.command == Command::InitializeNative ? 15000u : 2000u;
+    const auto deadline = GetTickCount64() + budget;
+    const auto check = [deadline]() noexcept -> DWORD {
+        return GetTickCount64() >= deadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
+    };
+    auto error = operation_.Transfer(pipe_, true, &request,
+        static_cast<DWORD>(sizeof(request)), check);
+    if (error == ERROR_SUCCESS)
+        error = operation_.Transfer(pipe_, false, &response,
+            static_cast<DWORD>(sizeof(response)), check);
+    if (error != ERROR_SUCCESS) {
+        // The broker may already have consumed the request. Never replay
+        // or reconnect here, and never describe timeout as a stopped motor.
         Close();
-        return writeResult;
-    }
-    DWORD read = 0;
-    const BOOL received = ReadFile(
-        pipe_, &response, static_cast<DWORD>(sizeof(response)), &read, nullptr);
-    const DWORD readError = received ? ERROR_SUCCESS : GetLastError();
-    if (!received || read != sizeof(response)) {
-        const auto result = HRESULT_FROM_WIN32(received ? ERROR_INVALID_DATA :
-            (readError ? readError : ERROR_GEN_FAILURE));
-        Close();
-        return result;
+        return HRESULT_FROM_WIN32(error);
     }
     if (response.magic != dfgt::ipc::control::Magic ||
         response.version != dfgt::ipc::control::Version ||

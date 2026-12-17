@@ -219,3 +219,22 @@ HID call or on physical torque: in-flight HID and cleanup can still
 block. Hardware-free tests exercise expired predispatch, periodic-only
 activation, slow first constant/condition and normal reactivation
 after idle longer than the old lease. CI pending.
+
+### Tray control transaction deadlines
+
+The tray previously used synchronous control-pipe reads and writes.
+If the broker was blocked in HID or device-lock acquisition, a status
+poll or stop request could indefinitely block the window thread.
+The client now uses the existing sequential overlapped pipe operation,
+with a shared request/response cancellation budget of 1000 ms for
+status, 2000 ms for ordinary commands and 15000 ms for the separately
+isolated native transition (which has its own verification window).
+These are conservative initial engineering budgets, not measured
+physical bounds. Cancellation drains before buffers are released.
+Uncertain replies close the connection without retry or implicit
+reconnect; the agent's existing failure gate blocks automation.
+A valid busy response remains distinguishable from a failed transfer.
+A timed-out stop is not evidence that the broker or motor stopped.
+The production HID path and experimental output mode remain unchanged.
+This bounds the request for cancellation, not completion of all
+Windows I/O; no independent physical stop guarantee. CI pending.

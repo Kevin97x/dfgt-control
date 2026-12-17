@@ -6,6 +6,7 @@
 #include <string>
 
 #include "../shared/BrokerProtocol.h"
+#include "../shared/OverlappedPipe.h"
 
 namespace dfgt::agent {
 
@@ -14,6 +15,9 @@ public:
     ~ControlClient();
 
     HRESULT Connect() noexcept;
+#ifdef DFGT_CONTROL_CLIENT_TEST
+    HRESULT ConnectForTest(const wchar_t* name) noexcept { return ConnectTo(name); }
+#endif
     void Close() noexcept;
     [[nodiscard]] bool Connected() const noexcept;
 
@@ -28,10 +32,13 @@ public:
         dfgt::ipc::control::Status& status) noexcept;
 
 private:
+    HRESULT ConnectTo(const wchar_t* name) noexcept;
     HRESULT Exchange(
         dfgt::ipc::control::Request& request,
         dfgt::ipc::control::Response& response) noexcept;
 
+    // The agent's window thread owns the client and serializes exchanges.
+    dfgt::pipe::Operation operation_;
     HANDLE pipe_{INVALID_HANDLE_VALUE};
     std::uint32_t sequence_{0};
 };
