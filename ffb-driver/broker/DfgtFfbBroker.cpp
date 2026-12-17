@@ -446,7 +446,8 @@ struct BrokerState final {
 
 // Maintenance is independent of message arrival. Expired force leases
 // disconnect rather than replaying a message that raced with cancellation.
-DWORD CheckClientSafety(BrokerState& state, bool forceActive,
+template<class State>
+DWORD CheckClientSafety(State& state, bool forceActive,
                         ULONGLONG leaseDeadline) noexcept {
     {
         std::scoped_lock lock(state.mutex);
@@ -465,21 +466,23 @@ DWORD CheckClientSafety(BrokerState& state, bool forceActive,
     return ERROR_SUCCESS;
 }
 
+template<class State>
 DWORD ReadMessageWithTimeout(
     HANDLE pipe,
     dfgt::ipc::Message& message,
     bool forceActive,
     ULONGLONG leaseDeadline,
-    BrokerState& state) {
+    State& state) {
     dfgt::pipe::Operation operation;
     return operation.Transfer(pipe, false, &message,
         static_cast<DWORD>(sizeof(message)),
         [&]() noexcept { return CheckClientSafety(state, forceActive, leaseDeadline); });
 }
 
+template<class State>
 HRESULT ProcessMessage(
     const dfgt::ipc::Message& message,
-    BrokerState& state,
+    State& state,
     bool& opened,
     bool& forceActive,
     bool suppressForceWrites) {
@@ -492,6 +495,8 @@ HRESULT ProcessMessage(
 
     switch (message.command) {
     case Command::Open: {
+        // A second Open must not clear an already active force lease.
+        if (opened) return E_INVALIDARG;
         if (message.devicePath[dfgt::ipc::DevicePathCharacters - 1] != L'\0') {
             return E_INVALIDARG;
         }
@@ -606,8 +611,9 @@ HRESULT ProcessMessage(
     }
 }
 
+template<class State>
 DWORD WriteResponse(HANDLE pipe, std::uint32_t sequence, HRESULT result,
-                    BrokerState& state, bool forceActive, ULONGLONG leaseDeadline) {
+                    State& state, bool forceActive, ULONGLONG leaseDeadline) {
     dfgt::ipc::Response response{};
     response.sequence = sequence;
     response.result = result;
@@ -730,9 +736,10 @@ private:
     dfgt::timing::Samples<4096> total_;
 };
 
+template<class State>
 int RunClient(
     HANDLE pipe,
-    BrokerState& state,
+    State& state,
     bool diagnostics,
     bool suppressForceWrites,
     bool measureTiming,
