@@ -61,6 +61,7 @@ Invoke-Checked cmake @(
     'DfgtTimingSamplesTests',
     'DfgtConstantReportCacheTests',
     'DfgtStopSequenceTests',
+    'DfgtBrokerSessionFaultTests',
     'DfgtDeviceBindingCandidates',
     'DfgtHidCapabilities',
     'DfgtNativeModeProbe')
