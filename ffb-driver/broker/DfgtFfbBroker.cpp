@@ -256,11 +256,13 @@ public:
             positiveSaturation));
     }
 
-    void Close() noexcept {
+    HRESULT Close() noexcept {
         constantCache_.Invalidate();
+        HRESULT result = S_OK;
         if (handle_ != INVALID_HANDLE_VALUE) {
-            StopAll();
-            Send(dfgt::reports::Range(900));
+            result = StopAll();
+            const auto rangeResult = Send(dfgt::reports::Range(900));
+            if (SUCCEEDED(result) && FAILED(rangeResult)) result = rangeResult;
         }
         if (readHandle_ != INVALID_HANDLE_VALUE) {
             CancelIoEx(readHandle_, &readOverlapped_);
@@ -283,6 +285,7 @@ public:
         rangeDegrees_ = 900;
         baseConstant_ = 0;
         rangeLockState_ = 0;
+        return result;
     }
 
     HRESULT ApplyProfile(
@@ -547,7 +550,7 @@ HRESULT ProcessMessage(
         opened = SUCCEEDED(result);
         state.ffbClientConnected = opened;
         state.lastResult = result;
-        forceActive = false;
+        forceActive = FAILED(result) && state.device.IsOpen();
         return result;
     }
     case Command::Constant:
@@ -1016,7 +1019,10 @@ HRESULT ProcessControlRequest(
             result = E_INVALIDARG;
         } else if (!state.device.IsOpen()) {
             result = state.device.Open(request.devicePath);
-            if (state.device.IsOpen()) LatchFailureLocked(state, result);
+            if (FAILED(result) && state.device.IsOpen()) {
+                LatchFailureLocked(state, result);
+                LatchFailureLocked(state, state.device.StopAll());
+            }
         }
         break;
     case Command::ApplyProfile:
@@ -1040,7 +1046,10 @@ HRESULT ProcessControlRequest(
             result = state.device.SetRange(900);
             LatchFailureLocked(state, result);
         }
-        if (SUCCEEDED(result) && !state.ffbClientConnected) state.device.Close();
+        if (SUCCEEDED(result) && !state.ffbClientConnected) {
+            result = state.device.Close();
+            LatchFailureLocked(state, result);
+        }
         break;
     default:
         result = E_INVALIDARG;
