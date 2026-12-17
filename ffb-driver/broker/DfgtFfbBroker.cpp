@@ -796,7 +796,7 @@ SECURITY_ATTRIBUTES MakePipeSecurity(PSECURITY_DESCRIPTOR& descriptor) {
 // processing commands. Report on session exit, after normal stop handling.
 class SessionTiming final {
 public:
-    SessionTiming() noexcept {
+    explicit SessionTiming(bool noForce) noexcept : noForce_(noForce) {
         LARGE_INTEGER frequency{};
         if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
             frequency_ = frequency.QuadPart;
@@ -826,7 +826,8 @@ public:
         if (!Valid()) return;
         std::wcout << L"{\"event\":\"broker-timing-summary\","
                       L"\"frequencyHz\":" << frequency_
-                   << L",\"sampleLimit\":4096";
+                   << L",\"sampleLimit\":4096"
+                   << L",\"forceWritesSuppressed\":" << (noForce_ ? L"true" : L"false");
         Print(L"processingTicks", processing_.Finish());
         Print(L"throughAckTicks", total_.Finish());
         std::wcout << L"}\n" << std::flush;
@@ -842,6 +843,7 @@ private:
                    << L",\"max\":" << stats.maximum << L"}";
     }
     std::int64_t frequency_{};
+    bool noForce_{};
     dfgt::timing::Samples<4096> processing_;
     dfgt::timing::Samples<4096> total_;
 };
@@ -856,7 +858,7 @@ int RunClient(
     bool watchdogTest) {
     std::unique_ptr<SessionTiming> timing;
     if (measureTiming) {
-        timing.reset(new (std::nothrow) SessionTiming);
+        timing.reset(new (std::nothrow) SessionTiming(suppressForceWrites));
         if (!timing || !timing->Valid()) {
             timing.reset();
             std::wcerr << L"Timing capture unavailable.\n";
@@ -1015,7 +1017,7 @@ int RunClient(
         if (capture && SUCCEEDED(result))
             timing->Record(started, processed, SessionTiming::Now());
         if (message.command == dfgt::ipc::Command::Close) {
-            if (diagnostics) {
+            if (diagnostics || measureTiming) {
                 std::wcout
                     << L"{\"event\":\"client-summary\",\"messages\":"
                     << messageCount
@@ -1266,16 +1268,18 @@ int wmain(int argc, wchar_t** argv) {
         (argc == 2 &&
         (wcscmp(argv[1], L"--diagnostics") == 0 ||
          wcscmp(argv[1], L"--diagnostics-no-force") == 0));
-    const bool suppressForceWrites = watchdogTest ||
+    const bool timingLab =
+        argc == 2 && wcscmp(argv[1], L"--timing-no-force") == 0;
+    const bool suppressForceWrites = watchdogTest || timingLab ||
         (argc == 2 && wcscmp(argv[1], L"--diagnostics-no-force") == 0);
-    const bool measureTiming =
-        argc == 2 && wcscmp(argv[1], L"--timing") == 0;
+    const bool measureTiming = timingLab ||
+        (argc == 2 && wcscmp(argv[1], L"--timing") == 0);
     const bool deduplicateConstant =
         argc == 2 && wcscmp(argv[1], L"--experimental-constant-dedup") == 0;
     if (argc > 2 || (argc == 2 && !diagnostics && !measureTiming && !deduplicateConstant)) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
-               L"[--diagnostics|--diagnostics-no-force|--timing|"
+               L"[--diagnostics|--diagnostics-no-force|--timing|--timing-no-force|"
                L"--experimental-constant-dedup|--diagnostics-watchdog-test|"
                L"--diagnostics-watchdog-overlapped]\n";
         return 2;
@@ -1296,8 +1300,11 @@ int wmain(int argc, wchar_t** argv) {
         std::wcout << L"{\"event\":\"lab-output-transport\",\"transport\":"
                       L"\"overlapped-writefile\",\"cancelAfterMs\":"
                    << kLabOutputTimeoutMs << L",\"noForce\":true}\n" << std::flush;
+    if (timingLab)
+        std::wcout << L"{\"event\":\"timing-lab-ready\",\"forceWritesSuppressed\":true,"
+                      L"\"controlEndpoint\":false}\n" << std::flush;
     std::jthread controlThread;
-    if (!watchdogTest) {
+    if (!watchdogTest && !timingLab) {
         controlThread = std::jthread(
             [&state, security, diagnostics](std::stop_token stop) {
                 RunControlServer(state, security, diagnostics, stop);
@@ -1305,7 +1312,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     for (;;) {
         const auto pipe = CreateNamedPipeW(
-            watchdogTest ? dfgt::ipc::WatchdogTestPipeName : dfgt::ipc::PipeName,
+            timingLab ? dfgt::ipc::TimingTestPipeName :
+                (watchdogTest ? dfgt::ipc::WatchdogTestPipeName : dfgt::ipc::PipeName),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
@@ -1332,7 +1340,7 @@ int wmain(int argc, wchar_t** argv) {
                 diagnostics,
                 suppressForceWrites,
                 measureTiming,
-                watchdogTest);
+                watchdogTest || timingLab);
         }
         const BOOL disconnected = DisconnectNamedPipe(pipe);
         const DWORD disconnectError = disconnected ? ERROR_SUCCESS : GetLastError();

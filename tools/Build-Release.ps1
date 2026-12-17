@@ -68,7 +68,8 @@ Invoke-Checked cmake @(
     'DfgtDeviceBindingCandidates',
     'DfgtHidCapabilities',
     'DfgtNativeModeProbe',
-    'DfgtDirectInputInventory')
+    'DfgtDirectInputInventory',
+    'DfgtFfbTimingProbe')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -100,6 +101,8 @@ if (-not $SkipTests) {
     }
     Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtFfbComSmoke.exe') @((Join-Path $driver 'build-x64\Release\DfgtDirectInputFfb.dll'))
     Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtFfbComSmoke.exe') @((Join-Path $driver 'build-x86\Release\DfgtDirectInputFfb.dll'))
+    Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtFfbComSmoke.exe') @((Join-Path $driver 'build-x64\Release\DfgtDirectInputFfbTimingLab.dll'))
+    Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtFfbComSmoke.exe') @((Join-Path $driver 'build-x86\Release\DfgtDirectInputFfbTimingLab.dll'))
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',

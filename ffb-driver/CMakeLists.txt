@@ -241,3 +241,21 @@ target_compile_options(DfgtDirectInputInventory PRIVATE /W4 /WX /permissive- /gu
 target_link_options(DfgtDirectInputInventory PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(DfgtDirectInputInventory PRIVATE dinput8 dxguid)
 set_target_properties(DfgtDirectInputInventory PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Unregistered, unpackaged provider variant: fixed isolated timing pipe.
+add_library(DfgtDirectInputFfbTimingLab SHARED src/DfgtDirectInputFfb.cpp src/DfgtDirectInputFfbTimingLab.def)
+target_compile_features(DfgtDirectInputFfbTimingLab PRIVATE cxx_std_20)
+target_compile_definitions(DfgtDirectInputFfbTimingLab PRIVATE DFGT_TIMING_LAB UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtDirectInputFfbTimingLab PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtDirectInputFfbTimingLab PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtDirectInputFfbTimingLab PRIVATE dxguid)
+set_target_properties(DfgtDirectInputFfbTimingLab PROPERTIES PREFIX "" MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+add_executable(DfgtFfbTimingProbe tests/FfbTimingProbe.cpp shared/NativeDeviceDiscovery.cpp)
+target_compile_features(DfgtFfbTimingProbe PRIVATE cxx_std_20)
+target_compile_definitions(DfgtFfbTimingProbe PRIVATE UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtFfbTimingProbe PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtFfbTimingProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtFfbTimingProbe PRIVATE dxguid hid setupapi cfgmgr32)
+set_target_properties(DfgtFfbTimingProbe PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_dependencies(DfgtFfbTimingProbe DfgtDirectInputFfbTimingLab)

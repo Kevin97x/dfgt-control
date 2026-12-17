@@ -107,7 +107,7 @@ Message MakeMessage(Command command, std::int32_t value = 0) {
 
 bool ExchangeSession(FakeState& state, std::vector<Message> messages,
                      const std::vector<HRESULT>& expected,
-                     std::size_t unread, unsigned sessionId) {
+                     std::size_t unread, unsigned sessionId, bool timingLab = false) {
     const auto name = std::wstring(L"\\\\.\\pipe\\DfgtSessionTest.") +
         std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(sessionId);
     TestHandle server(CreateNamedPipeW(name.c_str(),
@@ -131,7 +131,7 @@ bool ExchangeSession(FakeState& state, std::vector<Message> messages,
 
     // The production session loop returns before the outer broker disconnects.
     // The test checks its exact replies and the unread request queue.
-    if (RunClient(server.get(), state, false, false, false, false) != 0) return false;
+    if (RunClient(server.get(), state, false, timingLab, timingLab, timingLab) != 0) return false;
     DWORD available = 0;
     if (!PeekNamedPipe(client.get(), nullptr, 0, nullptr, &available, nullptr)
         || available != expected.size() * sizeof(Response)) return false;
@@ -461,6 +461,18 @@ bool RunNativeAndPark() {
     request.command = Control::AttachDevice;
     return ProcessControlRequest(request, failed) == E_FAIL && !failed.device.openCalls;
 }
+bool RunTimingLab() {
+    FakeState state;
+    // The same restricted session path is used by timing and watchdog labs.
+    // A logical constant is acknowledged but never reaches the fake motor.
+    if (!ExchangeSession(state,
+            {MakeMessage(Command::Open), MakeMessage(Command::Constant, 500),
+             MakeMessage(Command::StopAll), MakeMessage(Command::Close)},
+            {S_OK, S_OK, S_OK, S_OK}, 0, 120, true))
+        return false;
+    return state.device.constantCalls == 0 && state.faultLatch == S_OK &&
+        !state.ffbClientConnected && state.device.openCalls == 1;
+}
 }
 
 int main() {
@@ -486,6 +498,10 @@ int main() {
         std::cerr << "Native transition and park scenario failed\n";
         return 5;
     }
-    std::cout << "Eleven session, two fault latch, two reconnect, idle health and native/park scenarios passed\n";
+    if (!RunTimingLab()) {
+        std::cerr << "No-force timing session failed\n";
+        return 6;
+    }
+    std::cout << "Session, fault latch, reconnect, idle health, native/park and no-force timing scenarios passed\n";
     return 0;
 }

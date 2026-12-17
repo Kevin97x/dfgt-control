@@ -237,3 +237,55 @@ fault handling and HID report counts before considering default use.
 Do not start this mode on the legacy setup or without physical test
 authorization. The isolated cache tests do not exercise hardware or
 prove end-to-end equivalence. Stop commands are never cached.
+
+## December 17 reference PC capture
+
+At 68dee8a the x64 read-only Raw Input capture reported 19.989 s, 7299
+messages/reports, no batching, 365.146 reports/s and 7298 intervals.
+Mean/p50/p95/p99/max intervals: 2.461/2.001/4.002/8.028/186.041 ms.
+Diagnostic CPU: 0.860% of one core. This is one run, not a controlled
+comparison with the three legacy runs above; motion affects report rate.
+
+The private-pipe synthetic comparison (200 samples each) produced:
+
+| Metric (ms) | Polling | Event-driven |
+|---|---:|---:|
+| Mean | 12.642 | 0.005 |
+| p50 | 15.847 | 0.004 |
+| p95 | 16.041 | 0.005 |
+| p99 | 16.099 | 0.011 |
+| Max | 24.067 | 0.019 |
+
+These measurements are consistent with previous private-pipe runs. They
+are not production dispatch, USB polling, physical latency or force results.
+
+## Isolated no-force provider/broker timing
+
+The explicit broker mode `--timing-no-force` uses only the distinct timing
+pipe, no control endpoint and the existing watchdog command allowlist
+(Open, StopAll, Heartbeat, Close, constant 0 or 500 with zero auxiliary).
+Logical constant commands are acknowledged with output suppressed; the
+exact no-force HID output allowlist still permits actual stop and 900-degree
+range reports. The timing summary identifies suppression and retains the
+existing bounded QPC force-command processing/throughAck distributions.
+The broker's close summary reports logical commands without per-command
+diagnostic logging.
+
+`DfgtFfbTimingProbe --run` loads its unregistered sibling
+DfgtDirectInputFfbTimingLab.dll (same provider source, compile-time fixed
+isolated endpoint, never the installed provider), requires a unique native
+reference wheel and measures three warmup plus thirty successful
+StartEffect/StopEffect pairs for a finite constant logical effect. Both
+call distributions include the COM/provider, IPC and actual stop-report
+overhead where applicable; the logical constant command never goes to the
+motor. The broker distribution excludes earlier client work. No timing
+threshold, speed claim, physical force or production effect latency claim.
+The test binaries are not packaged. Close games/other wheel utilities,
+stop any existing DFGT broker/agent, disconnect external motor power and
+keep the steering sweep clear. The isolated test has no automatic native
+switch; the wheel must already be native. Run x86 and x64 sequentially;
+stop on failure, do not retry an uncertain operation. Timing is bounded in
+sample count, not a hard wall-clock guarantee against driver stalls.
+Hosted CI builds both variants, verifies DLL activation/unload and exercises
+the restricted real broker session loop with a fake device, not physical
+timing capture. CI pending.

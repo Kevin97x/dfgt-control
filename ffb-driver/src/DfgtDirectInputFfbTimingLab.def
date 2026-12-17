@@ -1,0 +1,4 @@
+LIBRARY DfgtDirectInputFfbTimingLab
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllGetClassObject PRIVATE

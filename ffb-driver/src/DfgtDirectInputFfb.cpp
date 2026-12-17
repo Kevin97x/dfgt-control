@@ -27,6 +27,12 @@ namespace {
 std::atomic<long> g_objects{0};
 std::atomic<long> g_locks{0};
 
+#ifdef DFGT_TIMING_LAB
+constexpr auto& kBrokerPipe = dfgt::ipc::TimingTestPipeName;
+#else
+constexpr auto& kBrokerPipe = dfgt::ipc::PipeName;
+#endif
+
 constexpr DWORD kConstantEffectId = 0;
 constexpr DWORD kRampEffectId = 1;
 constexpr DWORD kSquareEffectId = 2;
@@ -106,7 +112,7 @@ public:
     HRESULT Open(const wchar_t* path) noexcept {
         if (path == nullptr || path[0] == L'\0') return E_INVALIDARG;
         Close();
-        if (!WaitNamedPipeW(dfgt::ipc::PipeName, 2000)) {
+        if (!WaitNamedPipeW(kBrokerPipe, 2000)) {
             const auto error = GetLastError();
             LogDiagnostic("pipe wait failed win32=%lu", static_cast<unsigned long>(error));
             return HRESULT_FROM_WIN32(error);
@@ -114,7 +120,7 @@ public:
         {
             std::scoped_lock lock(mutex_);
             pipe_ = CreateFileW(
-                dfgt::ipc::PipeName,
+                kBrokerPipe,
                 GENERIC_READ | GENERIC_WRITE,
                 0,
                 nullptr,

@@ -9,6 +9,9 @@ inline constexpr wchar_t PipeName[] = LR"(\\.\pipe\DfgtFfbBroker.v1)";
 // Separate lab endpoint, never used by the game provider or agent.
 inline constexpr wchar_t WatchdogTestPipeName[] =
     LR"(\\.\pipe\DfgtFfbBroker.watchdog-test.v1)";
+// Separate no-force performance endpoint. Never used by installed DLLs.
+inline constexpr wchar_t TimingTestPipeName[] =
+    LR"(\\.\pipe\DfgtFfbBroker.timing-test.v1)";
 inline constexpr wchar_t ControlPipeName[] =
     LR"(\\.\pipe\DfgtFfbBroker.control.v1)";
 inline constexpr std::uint32_t Magic = 0x54474644; // "DFGT" little-endian
