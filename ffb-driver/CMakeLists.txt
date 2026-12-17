@@ -261,15 +261,20 @@ set_target_properties(DfgtFfbTimingProbe PROPERTIES MSVC_RUNTIME_LIBRARY "MultiT
 add_dependencies(DfgtFfbTimingProbe DfgtDirectInputFfbTimingLab)
 
 # Real provider and broker dispatch over an isolated pipe with an inert device.
-add_executable(DfgtProviderSchedulerTests tests/ProviderSchedulerTests.cpp
-    shared/NativeDeviceDiscovery.cpp shared/NativeModeTransition.cpp)
-target_compile_features(DfgtProviderSchedulerTests PRIVATE cxx_std_20)
-target_compile_definitions(DfgtProviderSchedulerTests PRIVATE
-    UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(DfgtProviderSchedulerTests PRIVATE /W4 /WX /permissive- /guard:cf)
-target_link_options(DfgtProviderSchedulerTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
-target_link_libraries(DfgtProviderSchedulerTests PRIVATE dxguid hid advapi32 setupapi cfgmgr32)
-set_target_properties(DfgtProviderSchedulerTests PROPERTIES
-    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+foreach(target IN ITEMS DfgtProviderSchedulerTests DfgtProviderIntegrationTests)
+    add_executable(${target} tests/ProviderSchedulerTests.cpp
+        shared/NativeDeviceDiscovery.cpp shared/NativeModeTransition.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_definitions(${target} PRIVATE
+        UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${target} PRIVATE /W4 /WX /permissive- /guard:cf)
+    target_link_options(${target} PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+    target_link_libraries(${target} PRIVATE dxguid hid advapi32 setupapi cfgmgr32)
+    set_target_properties(${target} PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endforeach()
+target_compile_definitions(DfgtProviderSchedulerTests PRIVATE DFGT_TIMING_LAB)
+add_test(NAME provider-integration COMMAND DfgtProviderIntegrationTests)
+set_tests_properties(provider-integration PROPERTIES TIMEOUT 30)
 add_test(NAME provider-scheduler COMMAND DfgtProviderSchedulerTests)
 set_tests_properties(provider-scheduler PROPERTIES TIMEOUT 20)

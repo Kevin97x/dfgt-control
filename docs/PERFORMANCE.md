@@ -572,3 +572,32 @@ Keep it isolated pending active workload and game validation. Fast
 start still omits a pre-start stop under narrow assumptions. Overlapped
 HID still needs independent cancellation, device and force validation.
 No default promotion is justified by these measurements.
+
+### Status contention and active cadence after 99398a9
+
+Release x64, MSVC 2022. Run DfgtProviderSchedulerTests.exe --active
+three times and alternate with --active-precise. Both use a private
+pipe and inert dispatcher. Each two-second ramp includes three native
+conditions. Sleep(1) before reply is a scheduling perturbation with
+variable duration, not a calibrated 1 ms transport.
+
+For delayed replies, GetEffectStatus p95 was 13981–15657 us before
+separating status reads and 1–3 us in the first three runs after.
+Baseline sample timing varied between runs. The following three paired
+runs compare clocks with the same reader changes in both modes.
+
+| Requested wait | Delay | Sample gap p95 (ms) | Process cycles (millions) |
+| --- | --- | ---: | ---: |
+| 2 ms default | none | 16.05–16.08 | 32–35 |
+| 2 ms private one-shot with idle wait | none | 2.56 | 116–118 |
+| 2 ms default | Sleep(1) | 31.73–31.89 | 22–24 |
+| 2 ms private one-shot with idle wait | Sleep(1) | 16.17–16.38 | 33–35 |
+
+The precise mode is confined to test executables and falls back to the
+ordinary wait if unavailable. No tick accumulates behind an outstanding
+reply. In the undelayed precise runs 837–841 adjacent computed constant
+reports matched out of 850–854 intervals. This is a byte comparison
+before device processing. It cannot establish that writes are redundant
+on hardware or that skipping them preserves range and watchdog behavior.
+The CPU and traffic increase rules out enabling this clock by default.
+No game, physical latency or force fidelity inference follows.

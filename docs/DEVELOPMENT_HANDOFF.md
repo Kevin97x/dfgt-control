@@ -275,3 +275,22 @@ and overlapped output isolated. Physical validation of direction, force
 and recovery requires a separate plan. No authorization carries over.
 Do not infer Alpha 3 readiness from local tests. CI, installer rollback
 and release qualification remain open.
+
+### Provider status and integration follow-up to 99398a9
+
+The provider serializes all writers through acknowledgement. Writers
+take the state lock then the status lock. Both status APIs use only
+the latter. Only the sole timer can release it early during a nonzero
+to nonzero sample with unchanged ownership and no expiry. Readers must
+never inspect render caches or wait for the pipe under this lock.
+A rejected ACK still latches the first error and triggers cleanup.
+
+Run provider-integration alongside provider-scheduler on both architectures.
+It compiles the ordinary restart path without the lab shortcut and injects
+only an inert endpoint and scheduler controls. Tests hold a sample reply
+through both status calls, then accept or reject it. Both production DLL
+behavior and the timing lab exclude the precise timer. The shipping DLL
+also excludes idle gating. See PERFORMANCE.md for cost and timing.
+Next validate mixed game workloads and delayed responses under contention
+before considering idle enablement. Retain the separate physical approval
+gate and compare with OEM behavior before claiming compatibility.

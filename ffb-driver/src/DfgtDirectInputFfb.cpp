@@ -22,6 +22,8 @@
 #include "../shared/BrokerProtocol.h"
 #ifdef DFGT_TIMING_LAB
 #include "../shared/FastStartGate.h"
+#endif
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
 #include "../shared/IdleScheduler.h"
 #endif
 
@@ -34,24 +36,26 @@ namespace {
 std::atomic<long> g_objects{0};
 std::atomic<long> g_locks{0};
 
-#ifdef DFGT_TIMING_LAB
 #ifdef DFGT_PROVIDER_TEST
 HANDLE testClient = INVALID_HANDLE_VALUE;
-#else
+#elif defined(DFGT_TIMING_LAB)
 constexpr auto& kBrokerPipe = dfgt::ipc::TimingTestPipeName;
+#else
+constexpr auto& kBrokerPipe = dfgt::ipc::PipeName;
 #endif
+#ifdef DFGT_TIMING_LAB
 bool LabFastStartEnabled() noexcept {
     wchar_t value[2]{};
     return GetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", value, 2) == 1 &&
         value[0] == L'1';
 }
+#endif
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
 bool LabIdleSchedulerEnabled() noexcept {
     wchar_t value[2]{};
     return GetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", value, 2) == 1 &&
         value[0] == L'1';
 }
-#else
-constexpr auto& kBrokerPipe = dfgt::ipc::PipeName;
 #endif
 
 constexpr DWORD kConstantEffectId = 0;
@@ -389,7 +393,7 @@ public:
     ~EffectDriver() {
         timer_.request_stop();
         timerWake_.notify_all();
-#ifdef DFGT_TIMING_LAB
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
         idleWake_.notify_all();
 #endif
         if (timer_.joinable()) timer_.join();
@@ -430,6 +434,7 @@ public:
             static_cast<unsigned long>(begin),
             static_cast<unsigned long>(externalId));
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
 #ifdef DFGT_TIMING_LAB
         fastStart_.Invalidate();
 #endif
@@ -479,6 +484,7 @@ public:
             static_cast<unsigned long>(externalId),
             static_cast<unsigned long>(gain));
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
         if (!Matches(externalId) || gain > 10000) return E_INVALIDARG;
 #ifdef DFGT_TIMING_LAB
         fastStart_.Invalidate();
@@ -493,6 +499,7 @@ public:
             static_cast<unsigned long>(externalId),
             static_cast<unsigned long>(command));
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
         if (!Matches(externalId)) return E_INVALIDARG;
 #ifdef DFGT_TIMING_LAB
         fastStart_.Invalidate();
@@ -529,7 +536,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetForceFeedbackState(
         DWORD externalId,
         DIDEVICESTATE* state) override {
-        std::scoped_lock lock(stateMutex_);
+        std::scoped_lock lock(statusMutex_);
         if (!Matches(externalId) || state == nullptr || state->dwSize < sizeof(DIDEVICESTATE)) {
             return E_INVALIDARG;
         }
@@ -549,6 +556,7 @@ public:
         const DIEFFECT* effect,
         DWORD flags) override {
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
         if (!Matches(externalId) || handle == nullptr || effect == nullptr) return E_INVALIDARG;
         LogDiagnostic(
             "DownloadEffect externalId=%lu effectId=%lu flags=%lu handle=%lu",
@@ -611,6 +619,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE DestroyEffect(DWORD externalId, DWORD handle) override {
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
         if (!Matches(externalId) || handle == kInvalidEffectHandle) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
@@ -636,6 +645,7 @@ public:
             static_cast<unsigned long>(mode),
             static_cast<unsigned long>(iterations));
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
         if (!Matches(externalId)) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
@@ -683,6 +693,7 @@ public:
             static_cast<unsigned long>(externalId),
             static_cast<unsigned long>(handle));
         std::scoped_lock lock(stateMutex_);
+        std::unique_lock statusLock(statusMutex_);
         if (!Matches(externalId)) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
@@ -703,7 +714,7 @@ public:
         DWORD externalId,
         DWORD handle,
         DWORD* status) override {
-        std::scoped_lock lock(stateMutex_);
+        std::scoped_lock lock(statusMutex_);
         if (!Matches(externalId) || status == nullptr) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
@@ -968,7 +979,8 @@ private:
             10000);
     }
 
-    HRESULT RenderAllLocked(std::chrono::steady_clock::time_point now) noexcept {
+    HRESULT RenderAllLocked(std::chrono::steady_clock::time_point now,
+        std::unique_lock<std::mutex>* stableStatus = nullptr) noexcept {
         if (paused_ || !actuatorsEnabled_) return S_OK;
         std::int64_t sum = 0;
         std::int64_t periodicSum = 0;
@@ -1002,6 +1014,11 @@ private:
             static_cast<std::int32_t>(periodicScaled);
         if (rendered == lastRendered_ &&
             periodicRendered == lastPeriodicRendered_) return S_OK;
+        // Only a steady nonzero timer sample leaves all observable state
+        // unchanged. Keep the writer lock through the ACK and cache update.
+        // Starts, expirations, stops and slot restoration stay opaque.
+        if (stableStatus && (lastRendered_ || lastPeriodicRendered_) &&
+            (rendered || periodicRendered)) stableStatus->unlock();
         const auto result =
             transport_.Constant(rendered, periodicRendered);
         LogDiagnostic(
@@ -1024,11 +1041,13 @@ private:
 
     // Slots 2, 3 and 4. Inertia uses the same native slot as damper.
     using Owners = std::array<DWORD, 3>;
-    Owners ExpireAndSelectOwnersLocked(std::chrono::steady_clock::time_point now) noexcept {
+    Owners ExpireAndSelectOwnersLocked(std::chrono::steady_clock::time_point now,
+        bool* expired = nullptr) noexcept {
         Owners owners{};
         for (auto& [handle, effect] : effects_) {
             if (!effect.playing) continue;
             if (effect.hasDeadline && now >= effect.deadline) {
+                if (expired) *expired = true;
                 effect.playing = false;
                 effect.hasDeadline = false;
                 continue;
@@ -1137,12 +1156,12 @@ private:
 
     void NotifyEffectStarted() noexcept {
         timerWake_.notify_all();
-#ifdef DFGT_TIMING_LAB
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
         idleWake_.notify_all();
 #endif
     }
 
-#ifdef DFGT_TIMING_LAB
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
     bool HasTimerWorkLocked() const noexcept {
         if (FAILED(transport_.Failure())) return false;
         const bool playing = std::any_of(effects_.begin(), effects_.end(),
@@ -1155,8 +1174,18 @@ private:
     void TimerLoop(std::stop_token stop) noexcept {
         std::mutex waitMutex;
         std::unique_lock waitLock(waitMutex);
+#ifdef DFGT_PROVIDER_TEST
+        // Private one-shot timer. Never change system resolution or accumulate
+        // ticks while an ACK is outstanding. Fall back on older Windows.
+        wchar_t precise[2]{};
+        HANDLE tick = idleScheduler_ &&
+            GetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", precise, 2) == 1 &&
+            precise[0] == L'1'
+            ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_MODIFY_STATE | SYNCHRONIZE) : nullptr;
+#endif
         while (!stop.stop_requested()) {
-#ifdef DFGT_TIMING_LAB
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
             if (idleScheduler_) {
                 // Both the predicate and all starts use stateMutex_. The
                 // stop-token wait also closes the lost-shutdown-wakeup race.
@@ -1166,23 +1195,42 @@ private:
                     break;
             }
 #endif
-            // Preserve the existing active-effect cadence and rendering.
-            timerWake_.wait_for(waitLock, std::chrono::milliseconds(2));
+#ifdef DFGT_PROVIDER_TEST
+            if (tick) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -20000; // Relative 2 ms in 100 ns units.
+                if (!SetWaitableTimer(tick, &due, 0, nullptr, nullptr, FALSE) ||
+                    WaitForSingleObject(tick, 16) != WAIT_OBJECT_0) {
+                    CloseHandle(tick);
+                    tick = nullptr;
+                }
+            }
+            if (!tick)
+#endif
+                timerWake_.wait_for(waitLock, std::chrono::milliseconds(2));
             if (stop.stop_requested()) break;
 
             {
                 std::scoped_lock lock(stateMutex_);
                 if (FAILED(transport_.Failure())) continue;
+                std::unique_lock statusLock(statusMutex_);
                 const auto now = std::chrono::steady_clock::now();
-                if (ExpireAndSelectOwnersLocked(now) != owners_) RenderEverythingLocked();
-                else RenderAllLocked(now);
+                bool expired = false;
+                if (ExpireAndSelectOwnersLocked(now, &expired) != owners_) RenderEverythingLocked();
+                else RenderAllLocked(now, expired ? nullptr : &statusLock);
             }
         }
+#ifdef DFGT_PROVIDER_TEST
+        if (tick) CloseHandle(tick);
+#endif
     }
 
     std::atomic<long> references_{1};
     BrokerTransport transport_;
+    // Writers always take state then status. Readers take only status and
+    // never inspect render caches or acquire the transport lock.
     std::mutex stateMutex_;
+    std::mutex statusMutex_;
     std::unordered_map<DWORD, EffectState> effects_;
     DWORD externalId_{};
     bool initialized_{};
@@ -1196,6 +1244,8 @@ private:
     std::int32_t lastPeriodicRendered_{};
 #ifdef DFGT_TIMING_LAB
     dfgt::timing::FastStartGate fastStart_{LabFastStartEnabled()};
+#endif
+#if defined(DFGT_TIMING_LAB) || defined(DFGT_PROVIDER_TEST)
     const bool idleScheduler_{LabIdleSchedulerEnabled()};
     std::condition_variable_any idleWake_;
 #endif

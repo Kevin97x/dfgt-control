@@ -1,5 +1,4 @@
 // Compile the real provider against a process-specific, inert message pipe.
-#define DFGT_TIMING_LAB
 #define DFGT_PROVIDER_TEST
 #include "../src/DfgtDirectInputFfb.cpp"
 #define wmain DfgtBrokerUnusedEntryPoint
@@ -101,6 +100,7 @@ struct Endpoint : InertDevice {
     std::atomic<bool> leased{};
     std::atomic<unsigned> zeroes{};
     std::atomic<DWORD> zeroDelayMs{};
+    std::atomic<bool> holdSample{}, samplePending{};
     std::atomic<Command> fail{};
     std::atomic<bool> failClose{};
     std::thread server;
@@ -134,6 +134,13 @@ struct Endpoint : InertDevice {
                     if (!m.value && !m.auxiliary) {
                         ++zeroes;
                         if (const auto delay = zeroDelayMs.load()) Sleep(delay);
+                    }
+                    if (m.value && holdSample) {
+                        samplePending = true;
+                        const auto limit = GetTickCount64() + 2000;
+                        while (holdSample && GetTickCount64() < limit) Sleep(1);
+                        if (fail == Command::Constant) reply.result = E_ACCESSDENIED;
+                        samplePending = false;
                     }
                     ++constants;
                 }
@@ -362,6 +369,36 @@ void HeartbeatCadence() {
     Check(s.End() == S_OK, "ramp cleanup");
 }
 
+void PendingSampleStatus(bool reject) {
+    Session s;
+    DIRAMPFORCE ramp{100, 9000};
+    s.e.dwDuration = 3000000;
+    s.e.lpvTypeSpecificParams = &ramp;
+    s.e.cbTypeSpecificParams = sizeof(ramp);
+    Check(s.driver.DownloadEffect(1, kRampEffectId, &s.handle, &s.e, DIEP_START) == S_OK,
+        "pending ramp");
+    auto& p = s.endpoint;
+    p.holdSample = true;
+    Await([&] { return p.samplePending.load(); }, "hold timer ACK");
+    DWORD status{};
+    DIDEVICESTATE state{};
+    state.dwSize = sizeof(state);
+    Check(s.driver.GetEffectStatus(1, s.handle, &status) == S_OK && status == DIEGES_PLAYING &&
+        s.driver.GetForceFeedbackState(1, &state) == S_OK &&
+        (state.dwState & DIGFFS_ACTUATORSON) && p.samplePending, "read during timer ACK");
+    const auto count = p.constants.load();
+    if (reject) p.fail = Command::Constant;
+    p.holdSample = false;
+    if (reject) {
+        Await([&] { return !p.leased; }, "pending failure cleanup");
+        Check(s.driver.GetEffectStatus(1, s.handle, &status) == E_ACCESSDENIED &&
+            p.constants == count + 1 && s.End() == E_ACCESSDENIED, "pending failure latched");
+        return;
+    }
+    Check(s.driver.StopEffect(1, s.handle) == S_OK && !p.leased && !p.value, "ordered stop");
+    Check(s.End() == S_OK, "pending cleanup");
+}
+
 void MeasureActive(DWORD delayMs) {
     ActiveCapture capture;
     capture.delayMs = delayMs;
@@ -564,8 +601,13 @@ void FastStartIsolation() {
     auto& d = s.driver;
     Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.stops == 2, "first start guarded");
     Check(d.StopEffect(1, s.handle) == S_OK && p.stops == 3, "explicit stop retained");
+#ifdef DFGT_TIMING_LAB
     Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.stops == 3 &&
         p.value == 500, "one acknowledged fast start");
+#else
+    Check(d.StartEffect(1, s.handle, 0, 1) == S_OK && p.stops == 4 &&
+        p.value == 500, "normal restart always stops first");
+#endif
     Check(d.StopEffect(1, s.handle) == S_OK, "second stop");
     Condition(s, 7, 3000);
     const auto stops = p.stops.load();
@@ -637,20 +679,33 @@ int main(int argc, char** argv) {
         GetCurrentProcessId()) > 0, "pipe name");
     const bool measure = argc == 2 && std::strcmp(argv[1], "--measure") == 0;
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", L"0") != 0, "fast start off");
-    if (argc == 2 && std::strcmp(argv[1], "--active") == 0) {
-        Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", L"0") != 0, "baseline");
+    const bool precise = argc == 2 && std::strcmp(argv[1], "--active-precise") == 0;
+    Check(SetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", precise ? L"1" : L"0"), "tick");
+    if (precise || (argc == 2 && std::strcmp(argv[1], "--active") == 0)) {
+        Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", precise ? L"1" : L"0"), "mode");
         CustomCapacity(true);
         MeasureActive(0);
         MeasureActive(1);
         return 0;
     }
-    for (const auto option : {L"0", L"1"}) {
+#ifdef DFGT_TIMING_LAB
+    constexpr unsigned modes = 2;
+#else
+    constexpr unsigned modes = 3;
+#endif
+    for (unsigned mode = 0; mode < modes; ++mode) {
+        const auto option = mode ? L"1" : L"0";
+        const bool highResolution = mode == 2;
+        if (measure && highResolution) break;
+        Check(SetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", highResolution ? L"1" : L"0"), "tick");
         Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", option) != 0, "mode");
-        std::cout << "idleScheduler=" << (option[0] == L'1') << " ";
+        std::cout << "precise=" << highResolution << " idleScheduler=" << (option[0] == L'1') << " ";
         Expiry(measure);
         StateChanges();
         CustomCapacity(false);
         HeartbeatCadence();
+        PendingSampleStatus(false);
+        PendingSampleStatus(true);
         MixedEffects();
         Ownership();
         PeriodicAndDeadlines();

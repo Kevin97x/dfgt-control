@@ -283,3 +283,13 @@ and stop. The explicit Win32 release target list now builds the scheduler
 test as well. A clean Win32 build with that list passed all 12 CTests.
 Release x64 and Win32 each passed all 12 CTests and both local COM smoke
 checks (no pulse). No additional hardware or installation was used.
+
+### Status and scheduler follow-up
+
+After 99398a9, MSVC 2022 Release x64 and Win32 passed 13/13 via
+`ctest --test-dir ffb-driver/build-<arch> -C Release --timeout 30 --output-on-failure`.
+Both DLLs passed COM activation and unload per architecture without pulse.
+The explicit Build-Release Win32 target list also passed 13/13.
+The inert endpoint held a nonzero timer response until both status reads
+returned, then covered accepted and rejected replies and cleanup. No
+wheel, installation, registry or system timing changes were involved.
