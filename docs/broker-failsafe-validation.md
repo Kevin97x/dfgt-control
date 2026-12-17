@@ -15,7 +15,9 @@ This change addresses failed force/stop requests and close-result propagation. I
 - Inject pipe cancellation/response timeout during failure handling. Verify bounded response wait and no command replay.
 - Check normal Open, Constant, StopAll, Heartbeat and Close on a successful fake transport; ensure IPC ABI and existing no-force watchdog behavior are unchanged.
 
-The fault-injection checks above are proposed tests, not completed tests.
+The initial error-handling changes at 91a218d passed hosted Windows CI (build, existing tests, packaging and disposable installation lifecycle; run 49916501771) and a fresh local x64 Release build with all six existing CTest cases passing on 2026-12-17. These results do not cover the new fault paths.
+
+The shared stop-sequence helper is now exercised by `stop-sequence-fault-injection`: 64 combinations of successful/failed sends, exact report order, all six attempts, first-failure preservation and a non-failing HRESULT case. Its sender is an in-memory test double, with no HID access. This test is wired into both x64 and Win32 CTest builds; results on the new revision are pending. Full session-level fault injection, cancellation and device-state recovery checks remain outstanding.
 
 ## Remaining safety gates before powered validation
 
