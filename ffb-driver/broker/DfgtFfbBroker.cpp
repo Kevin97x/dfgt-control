@@ -19,6 +19,7 @@
 #include "../shared/BrokerProtocol.h"
 #include "../shared/DfgtReports.h"
 #include "../shared/StopSequence.h"
+#include "../shared/HidIoSafety.h"
 #include "../shared/OverlappedPipe.h"
 #include "../shared/TimingSamples.h"
 #include "../shared/ConstantReportCache.h"
@@ -38,6 +39,12 @@ public:
 
     void EnableConstantDedup(bool enabled) noexcept {
         deduplicateConstant_ = enabled;
+        constantCache_.Invalidate();
+    }
+
+    // Set before the IPC endpoints are started; immutable while serving.
+    void EnableNoForceOutput(bool enabled) noexcept {
+        noForceOutput_ = enabled;
         constantCache_.Invalidate();
     }
 
@@ -177,7 +184,7 @@ public:
                     result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
                     break;
                 }
-                if (rangeDegrees_ >= 900) continue;
+                if (noForceOutput_ || rangeDegrees_ >= 900) continue;
                 auto nextState = rangeLockState_;
                 if (rangeLockState_ == 0) {
                     if (x <= kRangeLockEngageLow) nextState = -1;
@@ -265,7 +272,18 @@ public:
             if (SUCCEEDED(result) && FAILED(rangeResult)) result = rangeResult;
         }
         if (readHandle_ != INVALID_HANDLE_VALUE) {
-            CancelIoEx(readHandle_, &readOverlapped_);
+            // Cancellation is only a request. Keep the event, OVERLAPPED
+            // and read buffer alive until the operation has completed.
+            if (readPending_) {
+                CancelIoEx(readHandle_, &readOverlapped_);
+                DWORD transferred = 0;
+                if (!GetOverlappedResult(readHandle_, &readOverlapped_,
+                                         &transferred, TRUE)) {
+                    const auto error = GetLastError();
+                    if (error != ERROR_OPERATION_ABORTED && SUCCEEDED(result))
+                        result = HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE);
+                }
+            }
             CloseHandle(readHandle_);
             readHandle_ = INVALID_HANDLE_VALUE;
         }
@@ -395,6 +413,8 @@ private:
         // stops, range-lock transitions, conditions and failed transfers.
         constantCache_.Invalidate();
         if (handle_ == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+        if (noForceOutput_ && !dfgt::safety::AllowedWithoutForce(report))
+            return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
         if (HidD_SetOutputReport(
                 handle_,
                 const_cast<std::uint8_t*>(report.data()),
@@ -402,20 +422,17 @@ private:
             return S_OK;
         }
         DWORD written = 0;
-        if (WriteFile(
-                handle_,
-                report.data(),
-                static_cast<DWORD>(report.size()),
-                &written,
-                nullptr) &&
-            written == report.size()) {
-            return S_OK;
-        }
-        return HRESULT_FROM_WIN32(GetLastError());
+        const BOOL success = WriteFile(
+            handle_, report.data(), static_cast<DWORD>(report.size()),
+            &written, nullptr);
+        const DWORD error = success ? ERROR_SUCCESS : GetLastError();
+        return dfgt::safety::ExactWriteResult(
+            success, written, static_cast<DWORD>(report.size()), error);
     }
 
     dfgt::reports::ConstantReportCache constantCache_;
     bool deduplicateConstant_{false};
+    bool noForceOutput_{false};
     HANDLE handle_{INVALID_HANDLE_VALUE};
     HANDLE readHandle_{INVALID_HANDLE_VALUE};
     HANDLE readEvent_{nullptr};
@@ -1173,6 +1190,7 @@ int wmain(int argc, wchar_t** argv) {
 
     BrokerState state;
     state.device.EnableConstantDedup(deduplicateConstant);
+    state.device.EnableNoForceOutput(suppressForceWrites);
     std::jthread controlThread;
     if (!watchdogTest) {
         controlThread = std::jthread(

@@ -82,6 +82,13 @@ int main() {
         dfgt::reports::Damper(INT_MIN, INT_MIN, INT_MAX, INT_MAX),
         OutputReport{0x00, 0x41, 0x0C, 0x0F, 0x01, 0x0F, 0x01, 0xFF});
 
+    Expect("spring-extreme-positive-input-clamped",
+        dfgt::reports::Spring(-1500, -1500, INT_MAX, INT_MAX, 10000, 10000),
+        dfgt::reports::Spring(-1500, -1500, 10000, 10000, 10000, 10000));
+    Expect("spring-extreme-negative-input-clamped",
+        dfgt::reports::Spring(-1500, -1500, INT_MIN, INT_MIN, 10000, 10000),
+        dfgt::reports::Spring(-1500, -1500, -10000, 0, 10000, 10000));
+
     using dfgt::native_mode::Classify;
     using dfgt::native_mode::Identity;
     using dfgt::native_mode::BuildNativeModeReports;
@@ -121,6 +128,6 @@ int main() {
     require(!BuildNativeModeReports(0x046D, 0xC29A, 0x1322),
         "observed-native-no-switch");
 
-    std::cout << "{\"protocolVectors\":17,\"nativeModeIdentityChecks\":15,\"passed\":true}\n";
+    std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,\"passed\":true}\n";
     return 0;
 }

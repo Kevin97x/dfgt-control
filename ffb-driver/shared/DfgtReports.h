@@ -97,6 +97,10 @@ inline OutputReport Spring(
     std::int32_t deadBand,
     std::int32_t negativeSaturation,
     std::int32_t positiveSaturation) noexcept {
+    // IPC input may contain arbitrary int32 values. Match the DirectInput
+    // provider's valid domain before performing signed arithmetic.
+    center = std::clamp(center, -10000, 10000);
+    deadBand = std::clamp(deadBand, 0, 10000);
     auto d1 = ScalePosition(center - deadBand / 2);
     auto d2 = ScalePosition(center + deadBand / 2);
     auto rawK1 = ScaleSigned16Magnitude(negativeCoefficient);

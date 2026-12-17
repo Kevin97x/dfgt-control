@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <iostream>
 #include "../shared/StopSequence.h"
+#include "../shared/HidIoSafety.h"
 
 int main() {
     using dfgt::reports::OutputReport;
@@ -52,6 +53,27 @@ int main() {
             return S_FALSE;
         });
     if (success != S_OK || calls != expected.size()) return 2;
-    std::cout << "Stop sequence: 64 fault masks and success-status case passed\n";
+    // The production HID output boundary uses this exact no-force policy.
+    using namespace dfgt::reports;
+    using dfgt::safety::AllowedWithoutForce;
+    for (const auto& report : expected)
+        if (!AllowedWithoutForce(report)) return 3;
+    if (!AllowedWithoutForce(Range(900))) return 4;
+    for (const auto& report : {Constant(0), Constant(500), Constant(-500),
+             Spring(1000, 1000, 0, 0, 1000, 1000),
+             Damper(1000, 1000, 1000, 1000),
+             Friction(1000, 1000, 1000, 1000), Range(40), Range(540),
+             OutputReport{0x01, 0xF3, 0, 0, 0, 0, 0, 0}}) {
+        if (AllowedWithoutForce(report)) return 5;
+    }
+    using dfgt::safety::ExactWriteResult;
+    if (ExactWriteResult(TRUE, 8, 8, ERROR_ACCESS_DENIED) != S_OK ||
+        ExactWriteResult(TRUE, 7, 8, ERROR_SUCCESS) != HRESULT_FROM_WIN32(ERROR_WRITE_FAULT) ||
+        ExactWriteResult(TRUE, 0, 8, ERROR_ACCESS_DENIED) != HRESULT_FROM_WIN32(ERROR_WRITE_FAULT) ||
+        ExactWriteResult(FALSE, 0, 8, ERROR_DEVICE_NOT_CONNECTED) !=
+            HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED) ||
+        ExactWriteResult(FALSE, 0, 8, ERROR_SUCCESS) !=
+            HRESULT_FROM_WIN32(ERROR_GEN_FAILURE)) return 6;
+    std::cout << "Stop sequence, no-force report policy and exact-write checks passed\n";
     return 0;
 }
