@@ -232,3 +232,12 @@ target_compile_options(DfgtOverlappedHidOutputTests PRIVATE /W4 /WX /permissive-
 target_link_options(DfgtOverlappedHidOutputTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME overlapped-hid-output-smoke COMMAND DfgtOverlappedHidOutputTests)
 set_tests_properties(overlapped-hid-output-smoke PROPERTIES TIMEOUT 20)
+
+# Game-facing DirectInput runtime inventory, no acquisition or effects.
+add_executable(DfgtDirectInputInventory tests/DirectInputInventory.cpp)
+target_compile_features(DfgtDirectInputInventory PRIVATE cxx_std_20)
+target_compile_definitions(DfgtDirectInputInventory PRIVATE UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtDirectInputInventory PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtDirectInputInventory PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtDirectInputInventory PRIVATE dinput8 dxguid)
+set_target_properties(DfgtDirectInputInventory PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

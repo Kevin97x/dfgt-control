@@ -67,7 +67,8 @@ Invoke-Checked cmake @(
     'DfgtOverlappedHidOutputTests',
     'DfgtDeviceBindingCandidates',
     'DfgtHidCapabilities',
-    'DfgtNativeModeProbe')
+    'DfgtNativeModeProbe',
+    'DfgtDirectInputInventory')
 Invoke-Checked dotnet @(
     'publish', (Join-Path $driver 'ui\DfgtControl.csproj'),
     '-c', 'Release',
@@ -94,7 +95,11 @@ if (-not $SkipTests) {
         Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtHidCapabilities.exe') @('--expect-no-wheel')
         Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtNativeModeProbe.exe') @('--expect-no-wheel')
         Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtNativeModeProbe.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtDirectInputInventory.exe') @('--expect-no-wheel')
+        Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtDirectInputInventory.exe') @('--expect-no-wheel')
     }
+    Invoke-Checked (Join-Path $driver 'build-x64\Release\DfgtFfbComSmoke.exe') @((Join-Path $driver 'build-x64\Release\DfgtDirectInputFfb.dll'))
+    Invoke-Checked (Join-Path $driver 'build-x86\Release\DfgtFfbComSmoke.exe') @((Join-Path $driver 'build-x86\Release\DfgtDirectInputFfb.dll'))
     Invoke-Checked ctest @(
         '--test-dir', (Join-Path $driver 'build-x64'),
         '-C', 'Release',

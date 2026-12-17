@@ -179,8 +179,14 @@ int wmain(int argc, wchar_t** argv) {
                 &handle,
                 &effect,
                 DIEP_NODOWNLOAD));
-            driver->SendForceFeedbackCommand(1, DISFFC_STOPALL);
-            driver->DeviceID(0x0800, 1, FALSE, 0, &init);
+            if (validatedEffects != 12 || !rejectedInvalidPeriodic || !rejectedInvalidCustom) {
+                std::wcerr << L"Effect validation failed: accepted=" << validatedEffects
+                    << L", invalidPeriodicRejected=" << rejectedInvalidPeriodic
+                    << L", invalidCustomRejected=" << rejectedInvalidCustom << L"\n";
+                result = E_FAIL;
+            }
+            checkCleanup(L"StopAll", driver->SendForceFeedbackCommand(1, DISFFC_STOPALL));
+            checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
         } else if (SUCCEEDED(result) && !openOnly) {
             DICONSTANTFORCE constant{};
             constant.lMagnitude = holdUntilKilled ? 1000 : 500;
@@ -220,8 +226,8 @@ int wmain(int argc, wchar_t** argv) {
             checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
             pulseCleanupMs = GetTickCount64() - cleanupTick;
         } else if (SUCCEEDED(result)) {
-            driver->SendForceFeedbackCommand(1, DISFFC_STOPALL);
-            driver->DeviceID(0x0800, 1, FALSE, 0, &init);
+            checkCleanup(L"StopAll", driver->SendForceFeedbackCommand(1, DISFFC_STOPALL));
+            checkCleanup(L"DeviceID(end)", driver->DeviceID(0x0800, 1, FALSE, 0, &init));
         }
         if (FAILED(result)) {
             std::wcerr << L"Hardware COM cycle failed: 0x" << std::hex << result << L"\n";
