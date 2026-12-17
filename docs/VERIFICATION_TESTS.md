@@ -52,3 +52,24 @@ behavior and rollback outcome. Begin with motor power off and input
 only. Record actual FFB fidelity and physical recovery only under a
 separate approved physical plan. Do not mark a game compatible on
 inventory or parameter validation alone.
+
+### Axis discovery follow-up
+
+Local 2eba0ac x64 and x86 diagnostic builds succeeded. Native reference
+C29A REV_1322 and x64 inventory (3 axes, 21 buttons, 1 POV, 1 actuator,
+12 effect types) succeeded. The no-force broker failed to create both
+pipes (231, ERROR_PIPE_BUSY). The subsequent input attempt failed at
+the range query (0x80070002) before Acquire. No sweep was measured.
+The existing pipe owner and exact missing axis were not established.
+
+The next diagnostic discovers which standard DIJOYSTATE2 slots actually
+map to axis objects via GetObjectInfo(DIPH_BYOFFSET), then queries
+DIPROP_RANGE by the returned object ID. Require X and two distinct
+additional mapped axes. Report native object metadata, mapped slots
+and ranges. Determine pedal roles from separate manual sweeps, reject
+shared axes and retain neutral, motion and button/POV tolerances.
+Historical WinMM axis names are not assumed for DirectInput. A missing
+mapping or failed property is an explicit non-pass, never a guessed
+range. No persistent configuration or effect creation. Check existing
+broker ownership before any retry; do not use an unknown broker or
+automatically kill processes. CI and physical mapping validation pending.

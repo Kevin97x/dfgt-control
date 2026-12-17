@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstddef>
+#include <cstring>
 #include <limits>
 #include <string_view>
 #include <vector>
@@ -39,11 +41,21 @@ BOOL CALLBACK CollectDevice(const DIDEVICEINSTANCEW* instance, void* context) {
 
 struct Objects {
     DWORD axes{}, buttons{}, povs{}, actuators{};
+    bool describeAxes{};
 };
 BOOL CALLBACK CollectObject(const DIDEVICEOBJECTINSTANCEW* object, void* context) {
     auto& counts = *static_cast<Objects*>(context);
     const auto type = DIDFT_GETTYPE(object->dwType);
-    if ((type & DIDFT_AXIS) != 0) ++counts.axes;
+    if ((type & DIDFT_AXIS) != 0) {
+        ++counts.axes;
+        if (counts.describeAxes)
+            std::cout << "{\"event\":\"directinput-axis-object\",\"id\":" << object->dwType
+                << ",\"nativeOffset\":" << object->dwOfs
+                << ",\"usagePage\":" << object->wUsagePage
+                << ",\"usage\":" << object->wUsage
+                << ",\"actuator\":" << ((object->dwFlags & DIDOI_FFACTUATOR) ? "true" : "false")
+                << "}\n";
+    }
     if ((type & DIDFT_BUTTON) != 0) ++counts.buttons;
     if ((type & DIDFT_POV) != 0) ++counts.povs;
     if ((object->dwFlags & DIDOI_FFACTUATOR) != 0) ++counts.actuators;
@@ -125,6 +137,14 @@ bool IsolatedSweep(const Capture& capture, const Ranges& ranges,
     }
     return true;
 }
+// Positions 1 and 2 are the two discovered pedal candidates. Assign
+// physical roles only from the isolated manual sweeps, never WinMM labels.
+int PedalAxis(const Capture& capture, const Ranges& ranges) noexcept {
+    const bool first = IsolatedSweep(capture, ranges, 1);
+    const bool second = IsolatedSweep(capture, ranges, 2);
+    return first == second ? -1 : first ? 1 : 2;
+}
+
 bool Neutral(const Capture& capture, const Ranges& ranges) noexcept {
     if (!capture.Valid(ranges) || capture.buttons || capture.pov != (1u << 8))
         return false;
@@ -148,6 +168,9 @@ int InputSelfTest() {
     Capture accelerator;
     accelerator.Record({500, 1000, 1000}, 0, 0xffffffffu);
     accelerator.Record({510, 0, 995}, 0, 0xffffffffu);
+    Capture brake;
+    brake.Record({500, 1000, 1000}, 0, 0xffffffffu);
+    brake.Record({500, 998, 0}, 0, 0xffffffffu);
     auto coupled = accelerator;
     coupled.Record({500, 1000, 100}, 0, 0xffffffffu);
     Capture buttons;
@@ -160,6 +183,9 @@ int InputSelfTest() {
     outOfRange.Record({500, -1, 1000}, 0, 0xffffffffu);
     const bool ok = Neutral(neutral, ranges) && IsolatedSweep(accelerator, ranges, 1) &&
         !IsolatedSweep(accelerator, ranges, 2) && !IsolatedSweep(coupled, ranges, 1) &&
+        PedalAxis(accelerator, ranges) == 1 && PedalAxis(brake, ranges) == 2 &&
+        PedalAxis(coupled, ranges) == -1 && PedalAxis(neutral, ranges) == -1 &&
+        PedalAxis(brake, ranges) != PedalAxis(accelerator, ranges) &&
         Controls(buttons, ranges) && !Controls(invalid, ranges) &&
         !IsolatedSweep(outOfRange, ranges, 1) && !Capture{}.Valid(ranges);
     return ok ? 0 : Fail("input qualification self-test");
@@ -185,19 +211,52 @@ int CaptureInput(IDirectInputDevice8W* device) {
     result = device->SetDataFormat(&c_dfDIJoystick2);
     if (FAILED(result)) return Fail("SetDataFormat", result);
     Ranges ranges{};
-    // Windows SDK DIJOFS macros are not constant expressions under MSVC.
-    const DWORD offsets[]{DIJOFS_X, DIJOFS_Y, DIJOFS_Z};
-    for (std::size_t i = 0; i < ranges.size(); ++i) {
+    // Query the actual mapping of the standard joystick format. Native
+    // object offsets from EnumObjects are not offsets into DIJOYSTATE2.
+    struct Slot { const char* name; DWORD offset; };
+    const Slot slots[]{
+        {"X", DIJOFS_X}, {"Y", DIJOFS_Y}, {"Z", DIJOFS_Z},
+        {"Rx", DIJOFS_RX}, {"Ry", DIJOFS_RY}, {"Rz", DIJOFS_RZ},
+        {"Slider0", DIJOFS_SLIDER(0)}, {"Slider1", DIJOFS_SLIDER(1)}
+    };
+    struct Mapping { const char* name{}; DWORD offset{}, id{}; };
+    std::array<Mapping, 3> mapping{};
+    std::size_t mapped = 0;
+    for (const auto& slot : slots) {
+        DIDEVICEOBJECTINSTANCEW object{};
+        object.dwSize = sizeof(object);
+        result = device->GetObjectInfo(&object, slot.offset, DIPH_BYOFFSET);
+        if (result == DIERR_OBJECTNOTFOUND) continue;
+        if (result != DI_OK) {
+            std::cerr << "Slot " << slot.name << ": ";
+            return Fail("GetObjectInfo", result);
+        }
+        if (!(DIDFT_GETTYPE(object.dwType) & DIDFT_AXIS))
+            return Fail("non-axis object in axis slot");
+        if (mapped >= mapping.size() ||
+            std::any_of(mapping.begin(), mapping.begin() + mapped,
+                [&](const auto& prior) { return prior.id == object.dwType; }))
+            return Fail("unexpected or duplicate mapped axis");
         DIPROPRANGE range{};
         range.diph.dwSize = sizeof(range);
         range.diph.dwHeaderSize = sizeof(range.diph);
-        range.diph.dwHow = DIPH_BYOFFSET;
-        range.diph.dwObj = offsets[i];
+        range.diph.dwHow = DIPH_BYID;
+        range.diph.dwObj = object.dwType;
         result = device->GetProperty(DIPROP_RANGE, &range.diph);
-        if (FAILED(result)) return Fail("axis range", result);
-        ranges[i] = {range.lMin, range.lMax};
-        if (ranges[i].Span() <= 0) return Fail("invalid axis range");
+        if (result != DI_OK) {
+            std::cerr << "Slot " << slot.name << ", object " << object.dwType << ": ";
+            return Fail("axis range by object ID", result);
+        }
+        mapping[mapped] = {slot.name, slot.offset, object.dwType};
+        ranges[mapped] = {range.lMin, range.lMax};
+        if (ranges[mapped].Span() <= 0) return Fail("invalid axis range");
+        std::cout << "{\"event\":\"directinput-mapped-axis\",\"slot\":\"" << slot.name
+            << "\",\"id\":" << object.dwType << ",\"minimum\":" << range.lMin
+            << ",\"maximum\":" << range.lMax << "}\n";
+        ++mapped;
     }
+    if (mapped != mapping.size() || mapping[0].offset != DIJOFS_X)
+        return Fail("requires mapped X steering and two distinct pedal candidates");
     result = device->Acquire();
     if (FAILED(result)) return Fail("Acquire", result);
     Acquisition acquired{device};
@@ -228,7 +287,13 @@ int CaptureInput(IDirectInputDevice8W* device) {
             std::uint32_t pressed{};
             for (std::size_t j = 0; j < 21; ++j)
                 if (state.rgbButtons[j] & 0x80) pressed |= 1u << j;
-            capture.Record({state.lX, state.lY, state.lZ}, pressed, state.rgdwPOV[0]);
+            Axes axes{};
+            for (std::size_t j = 0; j < axes.size(); ++j) {
+                // All offsets are from the fixed standard axis-slot list.
+                std::memcpy(&axes[j], reinterpret_cast<const unsigned char*>(&state) +
+                    mapping[j].offset, sizeof(LONG));
+            }
+            capture.Record(axes, pressed, state.rgdwPOV[0]);
             Sleep(5);
         }
         if (!capture.Valid(ranges)) return Fail("invalid input capture");
@@ -237,8 +302,11 @@ int CaptureInput(IDirectInputDevice8W* device) {
     if (FAILED(result)) return Fail("Unacquire", result);
     acquired.device = nullptr;
     const bool steering = IsolatedSweep(captures[1], ranges, 0);
-    const bool accelerator = IsolatedSweep(captures[2], ranges, 1);
-    const bool brake = IsolatedSweep(captures[3], ranges, 2);
+    const int acceleratorAxis = PedalAxis(captures[2], ranges);
+    const int brakeAxis = PedalAxis(captures[3], ranges);
+    const bool accelerator = acceleratorAxis >= 0;
+    const bool brake = brakeAxis >= 0;
+    const bool independentPedals = accelerator && brake && acceleratorAxis != brakeAxis;
     const bool controls = Controls(captures[4], ranges);
     const bool neutral = Neutral(captures[0], ranges) && Neutral(captures[5], ranges);
     std::cout << "{\"event\":\"directinput-input-qualification\",\"processBits\":"
@@ -261,10 +329,18 @@ int CaptureInput(IDirectInputDevice8W* device) {
             << ",\"observedPovMask\":" << capture.pov << '}';
     }
     const auto json = [](bool value) { return value ? "true" : "false"; };
-    const bool passed = steering && accelerator && brake && controls && neutral;
-    std::cout << "],\"steeringSweep\":" << json(steering)
-        << ",\"independentAccelerator\":" << json(accelerator)
-        << ",\"independentBrake\":" << json(brake)
+    const bool passed = steering && independentPedals && controls && neutral;
+    std::cout << "],\"axisSlots\":[\"" << mapping[0].name << "\",\""
+        << mapping[1].name << "\",\"" << mapping[2].name << "\"]"
+        << ",\"acceleratorSlot\":"; 
+    if (accelerator) std::cout << '"' << mapping[acceleratorAxis].name << '"';
+    else std::cout << "null";
+    std::cout << ",\"brakeSlot\":";
+    if (brake) std::cout << '"' << mapping[brakeAxis].name << '"';
+    else std::cout << "null";
+    std::cout << ",\"steeringSweep\":" << json(steering)
+        << ",\"independentAccelerator\":" << json(accelerator && independentPedals)
+        << ",\"independentBrake\":" << json(brake && independentPedals)
         << ",\"buttonAndPovCoverage\":" << json(controls)
         << ",\"neutralAndCenter\":" << json(neutral)
         << ",\"passed\":" << json(passed)
@@ -322,6 +398,7 @@ int wmain(int argc, wchar_t** argv) {
     result = device.value->GetCapabilities(&caps);
     if (FAILED(result)) return Fail("GetCapabilities", result);
     Objects objects;
+    objects.describeAxes = sample;
     result = device.value->EnumObjects(CollectObject, &objects, DIDFT_ALL);
     if (FAILED(result)) return Fail("EnumObjects", result);
     Effects effects;

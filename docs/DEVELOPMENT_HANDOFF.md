@@ -343,3 +343,18 @@ DirectInputInventory.cpp at the constexpr DIJOFS offset array (MSVC
 C2131). Use a const array with the same SDK-defined offsets. No change
 to capture policy, runtime provider, or regression assertions. Tests
 and packaging did not run in #120; replacement CI required.
+
+## 14. Input qualification follow-up
+
+Hosted #121 (50059107542) passed 14/14 CTest targets per architecture
+and disposable installation lifecycle. Owner fast-forwarded the local
+review branch to 2eba0ac and compiled both inventory architectures and
+the x64 broker. Native discovery succeeded. Both broker endpoints were
+busy (231); the sample still enumerated reference capabilities but
+failed the first unsuccessful range lookup with 0x80070002, before
+acquisition. Exact failing axis and pipe owner unknown. Do not infer
+a hardware defect or an actual sweep result. New diagnostic discovers
+mapped standard axis slots and queries range by object ID; pedal roles
+are established by separate sweeps. No shipping runtime changes.
+Check CI and process ownership, obtain current motor-off confirmation
+and use only one reviewed no-force broker before repeating capture.

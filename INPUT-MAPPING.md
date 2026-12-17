@@ -92,3 +92,8 @@ independent X/Y/Z motion and all button/POV coverage against actual
 DirectInput ranges, without creating effects. It is not a test of the
 uninstalled review DLL. Do not infer native report byte offsets from
 the pre-migration filtered report. Physical checks remain pending.
+
+DirectInput slots are now discovered from the standard joystick data
+format. X remains the reference steering candidate; the separate pedal
+sweeps establish the two actual pedal slot names. Do not equate WinMM
+Y/Z labels with DirectInput offsets without this evidence.
