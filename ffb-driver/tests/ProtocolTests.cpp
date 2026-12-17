@@ -154,7 +154,28 @@ int main() {
     require(IsReferenceNative(native) && !CanSwitchReference(native), "native-no-switch");
     native.revision = 0x1350;
     require(!IsReferenceNative(native), "native-reference-revision-mismatch");
+    using dfgt::native_mode::DecideDiscovery;
+    using dfgt::native_mode::DiscoveryDecision;
+    require(DecideDiscovery(0, nullptr) == DiscoveryDecision::Missing, "discovery-no-wheel");
+    require(DecideDiscovery(2, &reference) == DiscoveryDecision::Ambiguous, "discovery-multiple");
+    require(DecideDiscovery(1, nullptr) == DiscoveryDecision::Unavailable, "discovery-metadata");
+    require(DecideDiscovery(1, &reference) == DiscoveryDecision::SwitchCandidate, "discovery-compat");
+    auto ready = reference;
+    ready.product = 0xC29A;
+    require(DecideDiscovery(1, &ready) == DiscoveryDecision::NativeReady, "discovery-native");
+    ready.revision = 0x1300;
+    require(DecideDiscovery(1, &ready) == DiscoveryDecision::NativeReady, "discovery-other-native-revision");
+    ready.outputBytes = 7;
+    require(DecideDiscovery(1, &ready) == DiscoveryDecision::Unsupported, "discovery-invalid-report");
+    ready = reference;
+    ready.revision = 0x1350;
+    require(DecideDiscovery(1, &ready) == DiscoveryDecision::Unsupported, "discovery-unknown-compat");
+    ready = reference;
+    ready.product = 0xC29A;
+    ready.usage = 2;
+    require(DecideDiscovery(1, &ready) == DiscoveryDecision::Unsupported, "discovery-non-wheel-usage");
+
     std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,"
-                 "\"referenceProfileChecks\":15,\"passed\":true}\n";
+                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"passed\":true}\n";
     return 0;
 }

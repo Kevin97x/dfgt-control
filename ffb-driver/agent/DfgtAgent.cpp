@@ -185,17 +185,38 @@ private:
             return false;
         }
         if (!safetyGate_.MarkReady()) return false;
-        const auto path = dfgt::agent::FindDfgtDevicePath();
-        if (!path) {
+        return DiscoverAndAttach();
+    }
+
+    bool DiscoverAndAttach() {
+        using dfgt::native_mode::DiscoveryDecision;
+        const auto discovery = dfgt::agent::DiscoverWheel();
+        switch (discovery.decision) {
+        case DiscoveryDecision::Missing:
             UpdateTray(L"DFGT Control - wheel disconnected");
             return true;
+        case DiscoveryDecision::SwitchCandidate:
+            UpdateTray(L"DFGT Control - compatibility mode; native mode required");
+            return true;
+        case DiscoveryDecision::Ambiguous:
+            UpdateTray(L"DFGT Control - multiple wheel interfaces; not attached");
+            return true;
+        case DiscoveryDecision::Unsupported:
+            UpdateTray(L"DFGT Control - unsupported wheel profile");
+            return true;
+        case DiscoveryDecision::Unavailable:
+            UpdateTray(L"DFGT Control - wheel discovery unavailable");
+            return true;
+        case DiscoveryDecision::NativeReady:
+            break;
         }
-        if (FAILED(control_.AttachDevice(*path))) {
+        if (FAILED(control_.AttachDevice(discovery.path))) {
             BlockAutomation(L"DFGT Control - attach failed; automation blocked");
             return false;
         }
-        if (!profiles_.empty()) ApplyProfile(profiles_.front());
-        return true;
+        attached_ = true;
+        ApplyForegroundProfile();
+        return safetyGate_.AllowsProfiles();
     }
 
     void MaintainConnectionAndProfiles() {
@@ -210,6 +231,16 @@ private:
             status.state == dfgt::ipc::control::DeviceState::FailSafe) {
             BlockAutomation(L"DFGT Control - broker fault; automation blocked");
             return;
+        }
+        // Only wait for a first attachment. Never recover an established
+        // session automatically after the broker reports a disconnect.
+        if (attached_ && !status.connected) {
+            BlockAutomation(L"DFGT Control - wheel lost; automation blocked");
+            return;
+        }
+        if (!attached_) {
+            DiscoverAndAttach();
+            if (!attached_ || !safetyGate_.AllowsProfiles()) return;
         }
         WIN32_FILE_ATTRIBUTE_DATA attributes{};
         if (GetFileAttributesExW(
@@ -263,7 +294,7 @@ private:
 
     void ApplyProfile(
         const dfgt::agent::ProfileModel& profile) {
-        if (!safetyGate_.AllowsProfiles()) return;
+        if (!attached_ || !safetyGate_.AllowsProfiles()) return;
         const auto result = control_.ApplyProfile(profile.hardware);
         if (FAILED(result)) {
             BlockAutomation(L"DFGT Control - profile failed; automation blocked");
@@ -275,7 +306,7 @@ private:
     }
 
     void ApplyForegroundProfile() {
-        if (!safetyGate_.AllowsProfiles() || profiles_.empty()) return;
+        if (!attached_ || !safetyGate_.AllowsProfiles() || profiles_.empty()) return;
         const auto executable = ForegroundExecutable();
         const auto match = std::ranges::find_if(
             profiles_,
@@ -343,7 +374,7 @@ private:
 
     void Shutdown() {
         if (hook_ != nullptr) UnhookWinEvent(hook_);
-        if (safetyGate_.AllowsProfiles()) control_.DetachDevice();
+        if (attached_ && safetyGate_.AllowsProfiles()) control_.DetachDevice();
         control_.Close();
         if (tray_.hWnd != nullptr) {
             Shell_NotifyIconW(NIM_DELETE, &tray_);
@@ -464,6 +495,7 @@ private:
     HWND window_{nullptr};
     HWINEVENTHOOK hook_{nullptr};
     NOTIFYICONDATAW tray_{};
+    bool attached_{false};
     dfgt::agent::BrokerSafetyGate safetyGate_;
     dfgt::agent::ControlClient control_;
     dfgt::agent::ProfileStore store_;
