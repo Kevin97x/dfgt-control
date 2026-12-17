@@ -14,13 +14,27 @@ struct FakeDevice {
     unsigned constantCalls{};
     unsigned stopCalls{};
     unsigned rangeCalls{};
+    unsigned openCalls{};
+    unsigned pollCalls{};
+    unsigned profileCalls{};
+    unsigned closeCalls{};
     HRESULT constantResult{S_OK};
     std::array<HRESULT, 4> stops{};
     std::array<HRESULT, 4> ranges{};
 
     bool IsOpen() const noexcept { return open; }
-    HRESULT Open(const wchar_t*) noexcept { open = true; return S_OK; }
-    HRESULT PollRangeLock() noexcept { return S_OK; }
+    HRESULT Open(const wchar_t*) noexcept { ++openCalls; open = true; return S_OK; }
+    HRESULT PollRangeLock() noexcept { ++pollCalls; return S_OK; }
+    HRESULT ApplyProfile(const dfgt::ipc::control::Profile&) noexcept {
+        ++profileCalls;
+        return S_OK;
+    }
+    void Close() noexcept { ++closeCalls; open = false; }
+    dfgt::ipc::control::Status Status() const noexcept {
+        dfgt::ipc::control::Status status{};
+        status.connected = open ? 1u : 0u;
+        return status;
+    }
     HRESULT Constant(std::int32_t, std::int32_t) noexcept {
         ++constantCalls;
         return constantResult;
@@ -52,6 +66,7 @@ struct FakeState {
     bool controlClientConnected{};
     std::uint32_t failSafeCount{};
     HRESULT lastResult{S_OK};
+    HRESULT faultLatch{S_OK};
 };
 
 class TestHandle {
@@ -207,12 +222,77 @@ bool Run(unsigned scenario) {
         || available != (failed ? 2 * sizeof(Message) : 0)) return false;
     if (!DisconnectNamedPipe(server.get())) return false;
 
-    return !state.ffbClientConnected
+    // A real output failure is sticky; a protocol-only duplicate Open is not.
+    const HRESULT expectedLatch = scenario == 7 || scenario == 9 ? S_OK : E_FAIL;
+    return state.faultLatch == expectedLatch
+        && !state.ffbClientConnected
         && state.failSafeCount == (failed ? 1u : 0u)
         && state.lastResult == last
         && state.device.constantCalls == constants
         && state.device.stopCalls == stops
         && state.device.rangeCalls == ranges;
+}
+
+bool RunLatchChecks(bool emergency) {
+    FakeState state;
+    bool opened = false;
+    bool active = false;
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, active, false) != S_OK
+        || !opened) return false;
+    if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, active, false)
+        != S_OK || !active) return false;
+
+    using Control = dfgt::ipc::control::Command;
+    dfgt::ipc::control::Request request{};
+    HRESULT expected = E_FAIL;
+    if (emergency) {
+        request.command = Control::EmergencyStop;
+        if (ProcessControlRequest(request, state) != S_OK) return false;
+        expected = HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+    } else {
+        state.device.constantResult = E_FAIL;
+        if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, active, false)
+            != expected) return false;
+    }
+    if (state.faultLatch != expected) return false;
+    const auto polls = state.device.pollCalls;
+    if (CheckClientSafety(state, true, GetTickCount64() + 1000)
+        != ERROR_OPERATION_ABORTED) return false;
+    if (CheckClientSafety(state, false, GetTickCount64() + 1000)
+        != ERROR_SUCCESS || state.device.pollCalls != polls) return false;
+    // The failed session's cleanup is allowed, but cannot clear the latch.
+    {
+        std::scoped_lock lock(state.mutex);
+        CleanupSessionLocked(state);
+    }
+    opened = false;
+    active = false;
+    const auto constants = state.device.constantCalls;
+    const auto opens = state.device.openCalls;
+    const auto ranges = state.device.rangeCalls;
+    for (const auto command : {Command::Open, Command::Constant, Command::Spring,
+                               Command::Damper, Command::Friction, Command::SetRange,
+                               Command::Heartbeat}) {
+        if (ProcessMessage(MakeMessage(command, 500), state, opened, active, false)
+            != expected || opened || active) return false;
+    }
+    for (const auto command : {Control::AttachDevice, Control::ApplyProfile,
+                               Control::DetachDevice}) {
+        request.command = command;
+        if (ProcessControlRequest(request, state) != expected) return false;
+    }
+    for (const auto command : {Control::Ping, Control::GetStatus, Control::EmergencyStop}) {
+        request.command = command;
+        if (ProcessControlRequest(request, state) != S_OK) return false;
+    }
+    if (ProcessMessage(MakeMessage(Command::StopAll), state, opened, active, false) != S_OK)
+        return false;
+    const auto status = SnapshotStatus(state);
+    return status.state == dfgt::ipc::control::DeviceState::Faulted
+        && status.lastResult == expected && state.faultLatch == expected
+        && state.device.constantCalls == constants && state.device.openCalls == opens
+        && state.device.rangeCalls == ranges && state.device.pollCalls == polls
+        && state.device.profileCalls == 0 && state.device.closeCalls == 0;
 }
 }
 
@@ -223,6 +303,10 @@ int main() {
             return 1;
         }
     }
-    std::cout << "Eleven hardware-free broker session scenarios passed\n";
+    if (!RunLatchChecks(false) || !RunLatchChecks(true)) {
+        std::cerr << "Broker fault latch scenario failed\n";
+        return 2;
+    }
+    std::cout << "Eleven session scenarios and two fault latch scenarios passed\n";
     return 0;
 }
