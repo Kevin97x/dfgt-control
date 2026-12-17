@@ -21,6 +21,9 @@
 
 #include "../shared/BrokerProtocol.h"
 #include "../shared/OverlappedPipe.h"
+#ifdef DFGT_PROVIDER_TEST
+#include "../shared/SampleCadence.h"
+#endif
 #ifdef DFGT_TIMING_LAB
 #include "../shared/FastStartGate.h"
 #endif
@@ -1212,8 +1215,16 @@ private:
 #ifdef DFGT_PROVIDER_TEST
         // Private one-shot timer. Never change system resolution or accumulate
         // ticks while an ACK is outstanding. Fall back on older Windows.
+        using Clock = std::chrono::steady_clock;
+        constexpr auto period = std::chrono::duration_cast<Clock::duration>(
+            std::chrono::milliseconds(2));
+        wchar_t deadlineMode[2]{};
+        const bool deadlineTick =
+            GetEnvironmentVariableW(L"DFGT_TIMING_DEADLINE_TICK", deadlineMode, 2) == 1 &&
+            deadlineMode[0] == L'1';
+        auto lastSampleStart = Clock::now();
         wchar_t precise[2]{};
-        HANDLE tick = idleScheduler_ &&
+        HANDLE tick = !deadlineTick && idleScheduler_ &&
             GetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", precise, 2) == 1 &&
             precise[0] == L'1'
             ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -1240,7 +1251,11 @@ private:
                     tick = nullptr;
                 }
             }
-            if (!tick)
+            if (deadlineTick) {
+                const auto deadline = dfgt::timing::NextSampleDeadline(
+                    lastSampleStart, Clock::now(), period);
+                timerWake_.wait_until(waitLock, deadline);
+            } else if (!tick)
 #endif
                 timerWake_.wait_for(waitLock, std::chrono::milliseconds(2));
             if (stop.stop_requested()) break;
@@ -1250,6 +1265,9 @@ private:
                 if (FAILED(transport_.Failure())) continue;
                 std::unique_lock statusLock(statusMutex_);
                 const auto now = std::chrono::steady_clock::now();
+#ifdef DFGT_PROVIDER_TEST
+                lastSampleStart = now;
+#endif
                 bool expired = false;
                 if (ExpireAndSelectOwnersLocked(now, &expired) != owners_) RenderEverythingLocked();
                 else RenderAllLocked(now, expired ? nullptr : &statusLock);

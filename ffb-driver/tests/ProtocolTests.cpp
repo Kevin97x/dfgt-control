@@ -7,6 +7,7 @@
 #include "../shared/DfgtNativeMode.h"
 #include "../shared/FastStartGate.h"
 #include "../shared/IdleScheduler.h"
+#include "../shared/SampleCadence.h"
 
 namespace {
 
@@ -229,7 +230,26 @@ int main() {
     require(NeedsTimerWork(false, 1, 0), "idle-scheduler-constant-reconcile");
     require(NeedsTimerWork(false, 0, -1), "idle-scheduler-periodic-reconcile");
 
+    // Deterministic phase arithmetic: a delayed reply never causes a
+    // backlog replay and an exact boundary advances to the following tick.
+    {
+        using namespace std::chrono;
+        using dfgt::timing::NextSampleDeadline;
+        using Point = time_point<steady_clock, milliseconds>;
+        const Point start{milliseconds(100)};
+        const auto period = milliseconds(2);
+        require(NextSampleDeadline(start, start, period) == start + period, "cadence-first");
+        require(NextSampleDeadline(start, start + milliseconds(1), period) ==
+            start + period, "cadence-subtract-work");
+        require(NextSampleDeadline(start, start + milliseconds(9), period) ==
+            start + milliseconds(10), "cadence-skip-missed");
+        require(NextSampleDeadline(start, start + milliseconds(10), period) ==
+            start + milliseconds(12), "cadence-no-burst");
+        require(NextSampleDeadline(start, start - milliseconds(1), period) ==
+            start + milliseconds(1), "cadence-clock-order");
+    }
+
     std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,"
-                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"idleSchedulerChecks\":4,\"rangeChecks\":13,\"passed\":true}\n";
+                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"idleSchedulerChecks\":4,\"rangeChecks\":13,\"cadenceChecks\":5,\"passed\":true}\n";
     return 0;
 }

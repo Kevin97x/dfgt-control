@@ -113,6 +113,14 @@ if (-not $SkipTests) {
         '--test-dir', (Join-Path $driver 'build-x86'),
         '-C', 'Release',
         '--output-on-failure')
+    # Hosted-only, inert provider/broker comparison. No hardware and no
+    # performance pass threshold on shared virtual machines.
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        $activeProbe = Join-Path $driver 'build-x64\Release\DfgtProviderIntegrationTests.exe'
+        foreach ($mode in @('--active', '--active-deadline', '--active-deadline', '--active')) {
+            Invoke-Checked $activeProbe @($mode)
+        }
+    }
 }
 
 if (Test-Path -LiteralPath $stage) {

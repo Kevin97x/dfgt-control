@@ -311,3 +311,13 @@ dispatches actual broker command logic but does not model physical
 torque or full stalled HID behavior. Time bounds are test guardrails,
 not an OS real-time guarantee. CI pending; no local or powered test
 performed for this revision.
+
+## Deadline-based scheduler comparison
+
+Hosted #118 passed 13/13 targets per architecture and disposable
+installation lifecycle. Add a test-only deadline cadence using the
+normal condition-variable wait, with deterministic skip/phase arithmetic
+checks and the full existing provider integration scenarios in a fourth
+configuration. Two paired hosted active benchmarks per mode use only
+the inert device and normal restart logic. No production timer or HID
+changes. No physical or performance claim before validation. CI pending.

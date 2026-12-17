@@ -727,8 +727,12 @@ int main(int argc, char** argv) {
     const bool measure = argc == 2 && std::strcmp(argv[1], "--measure") == 0;
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", L"0") != 0, "fast start off");
     const bool precise = argc == 2 && std::strcmp(argv[1], "--active-precise") == 0;
+    const bool deadline = argc == 2 && std::strcmp(argv[1], "--active-deadline") == 0;
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", precise ? L"1" : L"0"), "tick");
-    if (precise || (argc == 2 && std::strcmp(argv[1], "--active") == 0)) {
+    Check(SetEnvironmentVariableW(L"DFGT_TIMING_DEADLINE_TICK", deadline ? L"1" : L"0"), "deadline tick");
+    if (precise || deadline || (argc == 2 && std::strcmp(argv[1], "--active") == 0)) {
+        std::cout << "activeMode=" << (deadline ? "deadline" : precise ? "precise" : "relative")
+            << " processBits=" << sizeof(void*) * 8 << std::endl;
         Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", precise ? L"1" : L"0"), "mode");
         CustomCapacity(true);
         MeasureActive(0);
@@ -738,15 +742,18 @@ int main(int argc, char** argv) {
 #ifdef DFGT_TIMING_LAB
     constexpr unsigned modes = 2;
 #else
-    constexpr unsigned modes = 3;
+    constexpr unsigned modes = 4;
 #endif
     for (unsigned mode = 0; mode < modes; ++mode) {
-        const auto option = mode ? L"1" : L"0";
+        const auto option = mode == 1 || mode == 2 ? L"1" : L"0";
         const bool highResolution = mode == 2;
-        if (measure && highResolution) break;
+        const bool deadlineMode = mode == 3;
+        if (measure && (highResolution || deadlineMode)) break;
         Check(SetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", highResolution ? L"1" : L"0"), "tick");
+        Check(SetEnvironmentVariableW(L"DFGT_TIMING_DEADLINE_TICK", deadlineMode ? L"1" : L"0"), "deadline tick");
         Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", option) != 0, "mode");
-        std::cout << "precise=" << highResolution << " idleScheduler=" << (option[0] == L'1') << " ";
+        std::cout << "precise=" << highResolution << " deadline=" << deadlineMode
+            << " idleScheduler=" << (option[0] == L'1') << " ";
         Expiry(measure);
         StateChanges();
         CustomCapacity(false);

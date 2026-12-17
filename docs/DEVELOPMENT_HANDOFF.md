@@ -309,3 +309,15 @@ measure active timings/CPU again and verify deadline budgets under
 representative workloads. No physical or production readiness claim.
 Idle scheduler, report deduplication and overlapped HID remain gated;
 a blocked HID driver can still delay physical cleanup.
+
+## 12. Active cadence comparison
+
+Build 118 passed both architectures (13/13) and hosted installation
+lifecycle. Add a test-only phase-aware next sample deadline and paired
+hosted active measurements to distinguish relative wait overhead from
+scheduler/ACK delay. No high-resolution clock, no catch-up queue and
+no default scheduler change. Evaluate the hosted output before changing
+anything further. If not materially useful, stop this experiment and
+prioritize input mapping, OEM compatibility and controlled integration
+of the already validated changes. No local worktree, motor or installer
+access in this browser session; CI pending.

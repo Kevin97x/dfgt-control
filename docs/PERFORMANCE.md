@@ -616,3 +616,33 @@ serial ordering; valid negative ACKs retain explicit stop cleanup.
 No timer cadence, HID report deduplication or production idle scheduler
 change. Measure active interval tails, status-call latency and CPU
 again after CI; no speedup is claimed for this correctness change.
+
+## Hosted comparison of relative and deadline-based sample waits
+
+Hosted #118 (50054466835) passed 13/13 CTest targets per architecture and
+disposable installation lifecycle. This validates the new provider IPC
+failure cases, not physical stop timing. The next comparison addresses
+the full 2 ms wait added after each completed sample/ACK.
+
+The normal restart-path provider integration executable accepts
+`--active-deadline`. It uses the same ordinary timer primitive as
+`--active`, anchors the next requested tick to the preceding actual
+sample start, subtracts elapsed processing and skips missed periods.
+It does not enqueue old samples or change effect deadlines, output,
+lease/heartbeat or global Windows timer resolution. An exact boundary
+advances to the next tick. Both active benchmark modes disable the idle
+scheduler and lab fast-start. This option is compiled only into provider
+test executables, not either packaged DLL or the timing lab DLL.
+Explicit start notifications retain their existing semantics.
+
+Hosted Windows runs relative/deadline/deadline/relative (two observations
+each), each with undelayed and Sleep(1)-perturbed inert ACKs. Output
+includes cycle counts, CPU time, memory snapshot, heartbeat and sample
+counts, predicted identical report bytes, and p50/p95/p99/max interval
+and status latencies. Compare only matched cases; shared VM scheduling
+and differing sample counts confound CPU and timing. No timing threshold
+or claim of hardware benefit. Pure arithmetic checks and a fourth
+integration regression configuration cover the new option. Keep the
+production scheduler unchanged unless evidence justifies a rollout;
+if no clear benefit, do not pursue this scheduling experiment further.
+CI pending.

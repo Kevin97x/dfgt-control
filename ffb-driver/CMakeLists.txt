@@ -277,6 +277,6 @@ target_compile_definitions(DfgtProviderSchedulerTests PRIVATE DFGT_TIMING_LAB)
 add_test(NAME provider-integration COMMAND DfgtProviderIntegrationTests)
 # Both targets exercise multiple scheduler configurations and real timeout
 # scenarios. Keep finite test deadlines with headroom on hosted runners.
-set_tests_properties(provider-integration PROPERTIES TIMEOUT 45)
+set_tests_properties(provider-integration PROPERTIES TIMEOUT 60)
 add_test(NAME provider-scheduler COMMAND DfgtProviderSchedulerTests)
 set_tests_properties(provider-scheduler PROPERTIES TIMEOUT 35)
