@@ -212,3 +212,12 @@ target_compile_definitions(DfgtBrokerSafetyGateTests PRIVATE WIN32_LEAN_AND_MEAN
 target_compile_options(DfgtBrokerSafetyGateTests PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtBrokerSafetyGateTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME agent-broker-safety-gate COMMAND DfgtBrokerSafetyGateTests)
+
+# Prototype durable safety record; no broker, HID or installed state.
+add_executable(DfgtDurableSafetyRecordTests tests/DurableSafetyRecordTests.cpp)
+target_compile_features(DfgtDurableSafetyRecordTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtDurableSafetyRecordTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtDurableSafetyRecordTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtDurableSafetyRecordTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME durable-safety-record COMMAND DfgtDurableSafetyRecordTests)
+set_tests_properties(durable-safety-record PROPERTIES TIMEOUT 20)
