@@ -201,3 +201,21 @@ first latched transport failure. No wire protocol, lease, heartbeat
 interval, HID transport or output sequence change. Synchronous HID
 calls and cancellation drain may still block physical cleanup;
 software acknowledgement is not proof of torque cessation.
+
+### First activation dispatch deadline
+
+Previously the broker checked the existing deadline only when force
+was already active. A first nonzero constant (including periodic-only)
+or condition command after idle could wait for the device mutex or
+finish a slow synchronous HID call, then receive a fresh full lease.
+The broker now starts a 350 ms dispatch budget after reading such a
+request on an idle connection, checks it under the device mutex, and
+checks again after dispatch before acknowledging/renewing the lease.
+Long idle connections remain valid; existing active lease and stop
+commands retain their rules. On late activation, attempt complete
+cleanup and terminate the session; a late successful dispatch is
+not acknowledged as success. This is not a bound on a synchronous
+HID call or on physical torque: in-flight HID and cleanup can still
+block. Hardware-free tests exercise expired predispatch, periodic-only
+activation, slow first constant/condition and normal reactivation
+after idle longer than the old lease. CI pending.

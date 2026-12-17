@@ -554,6 +554,17 @@ DWORD ReadMessageWithTimeout(
         [&]() noexcept { return CheckClientSafety(state, forceActive, leaseDeadline); });
 }
 
+// A logical condition command can occupy a hardware slot even at zero
+// gain. Treat every condition as an activation, matching forceActive.
+bool StartsForceLease(const dfgt::ipc::Message& message) noexcept {
+    using dfgt::ipc::Command;
+    return (message.command == Command::Constant &&
+            (message.value != 0 || message.auxiliary != 0)) ||
+        message.command == Command::Spring ||
+        message.command == Command::Damper ||
+        message.command == Command::Friction;
+}
+
 template<class State>
 HRESULT ProcessMessage(
     const dfgt::ipc::Message& message,
@@ -579,7 +590,8 @@ HRESULT ProcessMessage(
     // The control thread can hold the device lock past the read check.
     // Reject late output before dispatch. Cleanup remains unconditional.
     auto& forceActive = state.forceActive;
-    if (forceActive && message.command != Command::StopAll && message.command != Command::Close &&
+    if ((forceActive || StartsForceLease(message)) &&
+        message.command != Command::StopAll && message.command != Command::Close &&
         GetTickCount64() >= leaseDeadline) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     switch (message.command) {
     case Command::Open: {
@@ -901,7 +913,15 @@ int RunClient(
         const bool capture = timing && SessionTiming::IsMeasuredCommand(message.command);
         const auto started = capture ? SessionTiming::Now() : -1;
         const bool previouslyActive = forceActive;
-        const auto commandStartTick = diagnostics ? GetTickCount64() : 0;
+        const bool activates = StartsForceLease(message);
+        // Idle sessions may legitimately wait for hours. Start a fresh
+        // activation budget when an actual force request has been read,
+        // before waiting for the device lock or entering HID dispatch.
+        // An already active session must retain its existing deadline.
+        const auto receivedTick = GetTickCount64();
+        const auto dispatchDeadline = !previouslyActive && activates
+            ? receivedTick + kReadTimeoutMs : leaseDeadline;
+        const auto commandStartTick = diagnostics ? receivedTick : 0;
         // The isolated lab pipe cannot accept range changes or condition
         // effects. Its constant requests update lease state, never motor force.
         using dfgt::ipc::Command;
@@ -914,13 +934,14 @@ int RunClient(
              message.auxiliary == 0 &&
              (message.value == 0 || message.value == 500));
         const auto result = allowed
-            ? ProcessMessage(message, state, opened, suppressForceWrites, leaseDeadline)
+            ? ProcessMessage(message, state, opened, suppressForceWrites, dispatchDeadline)
             : E_INVALIDARG;
         const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
         // A failed motor/stop operation may have partially reached the device.
         // Do not allow this session to renew the lease or send another effect.
-        if (FAILED(result) && (forceActive || message.command == Command::Close)) {
+        if (FAILED(result) && (forceActive || message.command == Command::Close ||
+                (activates && result == HRESULT_FROM_WIN32(ERROR_TIMEOUT)))) {
             HRESULT stopResult = S_OK;
             HRESULT rangeResult = S_OK;
             {
@@ -948,11 +969,17 @@ int RunClient(
                     << writeStatus << L"}\n" << std::flush;
             return 0;
         }
-        // A slow HID operation must not silently renew an already expired
-        // active lease. This cannot interrupt the HID call itself.
-        if (previouslyActive && GetTickCount64() >= leaseDeadline) {
+        // A slow HID operation must not silently renew an expired lease
+        // or grant a late first activation a full new lease. This cannot
+        // interrupt a synchronous HID call; cleanup starts on its return.
+        if ((previouslyActive || (activates && forceActive)) &&
+                GetTickCount64() >= dispatchDeadline) {
             std::scoped_lock lock(state.mutex);
-            CleanupSessionLocked(state);
+            CleanupSessionLocked(state, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            std::wcout << L"{\"event\":\"dispatch-deadline-expired\",\"sequence\":"
+                << message.sequence << L",\"firstActivation\":"
+                << (!previouslyActive && activates ? L"true" : L"false")
+                << L"}\n" << std::flush;
             return 0;
         }
         if (diagnostics &&

@@ -321,3 +321,19 @@ checks and the full existing provider integration scenarios in a fourth
 configuration. Two paired hosted active benchmarks per mode use only
 the inert device and normal restart logic. No production timer or HID
 changes. No physical or performance claim before validation. CI pending.
+
+## First activation dispatch deadline follow-up
+
+Inspection at 8be50a9 found that the post-dispatch expiry guard applied
+only if force was active before the request. The first activation
+could therefore finish after the lease interval and then receive a
+full new lease. Start a fresh 350 ms dispatch budget after reading
+an activation request while idle. Enforce it under the device lock
+and before ACK/renewal, preserve existing active deadline and
+unconditional stop path. Expired activation terminates the session
+with stop/range cleanup and no queued follow-up dispatch. A late
+success receives no success ACK. Tests cover predispatch refusal,
+periodic-only constant, slow first constant and spring, and successful
+activation after idle exceeding the previous lease. The fake device
+does not measure physical output. Synchronous HID remains a known
+blocking limitation; no hard physical stop-time claim. CI pending.

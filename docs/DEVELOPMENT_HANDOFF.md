@@ -392,3 +392,23 @@ This is evidence for the installed Alpha 2 input path, not physical
 FFB or the uninstalled review provider. No code change in this
 evidence update. Next: resolve remaining button observations and
 review production integration and physical test gates.
+
+## 17. First activation safety review
+
+Hosted #124 (50139566756) passed 14/14 CTest targets per architecture
+and disposable installation lifecycle. Guided physical results recorded
+in 8be50a9; full knob/neutral qualification and current x86 broker log
+still open. Review of the idle scheduler finds useful directional
+cycle reduction, but physical effect/production validation gates remain
+open under AGENTS.md; keep the idle, fast-start, precise tick, deadline
+tick, dedup and overlapped HID experiments isolated for now.
+
+Found a first-force deadline gap: the existing RunClient guard checked
+only previously active leases. New fresh dispatch budget on an idle
+activation covers lock acquisition and post-dispatch check before
+success ACK/renewal. Test the real RunClient with inert device and
+delayed first constant/condition; verify cleanup and unread queued
+messages, plus expired predispatch and ordinary activation after
+long idle. No physical or local Windows test in browser session.
+CI pending; synchronous HID and physical stopping are not bounded.
+No installation, merge, or release.

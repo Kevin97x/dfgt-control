@@ -30,6 +30,7 @@ struct FakeDevice {
     unsigned profileCalls{};
     unsigned closeCalls{};
     HRESULT constantResult{S_OK};
+    DWORD constantDelayMs{}, conditionDelayMs{};
     std::array<HRESULT, 4> stops{};
     std::array<HRESULT, 4> ranges{};
 
@@ -58,6 +59,7 @@ struct FakeDevice {
     }
     HRESULT Constant(std::int32_t, std::int32_t) noexcept {
         ++constantCalls;
+        if (constantDelayMs) Sleep(constantDelayMs);
         return constantResult;
     }
     HRESULT StopAll() noexcept {
@@ -71,6 +73,7 @@ struct FakeDevice {
     HRESULT Spring(std::int32_t, std::int32_t, std::int32_t,
                    std::int32_t, std::int32_t, std::int32_t) noexcept {
         ++conditions;
+        if (conditionDelayMs) Sleep(conditionDelayMs);
         return conditionResult;
     }
     HRESULT Damper(std::int32_t, std::int32_t, std::int32_t, std::int32_t) noexcept {
@@ -568,7 +571,48 @@ bool RunSlotTransitions() {
         failed.faultLatch == E_FAIL && !failed.ffbClientConnected;
 }
 
-bool RunDispatch(unsigned count) {
+bool RunFirstActivationDeadline() {
+    // At the device-lock boundary an expired first activation must never
+    // invoke the output device, even though no force lease is yet active.
+    FakeState state;
+    bool opened = false;
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false,
+            GetTickCount64() + kReadTimeoutMs) != S_OK || !opened)
+        return false;
+    for (const auto command : {Command::Constant, Command::Spring,
+                               Command::Damper, Command::Friction}) {
+        if (ProcessMessage(MakeMessage(command, 500), state, opened, false,
+                GetTickCount64()) != HRESULT_FROM_WIN32(ERROR_TIMEOUT) ||
+            state.forceActive || state.device.constantCalls || state.device.conditions)
+            return false;
+    }
+    // A periodic-only constant activates the same lease.
+    auto periodic = MakeMessage(Command::Constant);
+    periodic.auxiliary = 500;
+    if (ProcessMessage(periodic, state, opened, false, GetTickCount64()) !=
+            HRESULT_FROM_WIN32(ERROR_TIMEOUT) || state.device.constantCalls)
+        return false;
+    // Once a call is in progress, we cannot cancel synchronous HID here.
+    // Model its late success; no success ACK, lease renewal or queued
+    // follow-up is allowed. The actual session loop must clean up.
+    for (const auto command : {Command::Constant, Command::Spring}) {
+        FakeState late;
+        late.device.constantDelayMs = late.device.conditionDelayMs = kReadTimeoutMs + 50;
+        if (!ExchangeSession(late, {MakeMessage(Command::Open),
+                MakeMessage(command, 500), MakeMessage(Command::Heartbeat),
+                MakeMessage(Command::Constant, 700)}, {S_OK}, 2,
+                command == Command::Constant ? 160u : 161u) ||
+            late.device.constantCalls != (command == Command::Constant ? 1u : 0u) ||
+            late.device.conditions != (command == Command::Spring ? 1u : 0u) ||
+            late.device.stopCalls != 1 || late.device.rangeCalls != 1 ||
+            late.forceActive || late.ffbClientConnected || late.failSafeCount != 1 ||
+            late.faultLatch != S_OK || late.lastResult != HRESULT_FROM_WIN32(ERROR_TIMEOUT))
+            return false;
+    }
+    return true;
+}
+
+bool RunDispatch(unsigned count, DWORD idleMs = 0) {
     // Same request/response path as a game session, with an inert device.
     FakeState state;
     const auto name = std::wstring(L"\\\\.\\pipe\\DfgtDispatch.") +
@@ -602,6 +646,7 @@ bool RunDispatch(unsigned count) {
     };
     dfgt::timing::Samples<4096> latency;
     bool ok = exchange(MakeMessage(Command::Open));
+    if (ok && idleMs) Sleep(idleMs);
     ULONG64 before{}, after{};
     ok = ok && QueryProcessCycleTime(GetCurrentProcess(), &before);
     for (unsigned i = 0; ok && i < count; ++i) {
@@ -652,6 +697,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--dispatch")
         return RunDispatch(4096) ? 0 : 1;
     if (!RunDispatch(128)) return 8;
+    // An idle connection may outlive the old lease; a fresh force request
+    // gets a fresh dispatch budget, not the expired idle timestamp.
+    if (!RunDispatch(1, kReadTimeoutMs + 50) || !RunFirstActivationDeadline()) {
+        std::cerr << "First activation deadline scenario failed\n";
+        return 9;
+    }
     for (unsigned scenario = 0; scenario < 11; ++scenario) {
         if (!Run(scenario)) {
             std::cerr << "Broker session scenario failed: " << scenario << "\n";
