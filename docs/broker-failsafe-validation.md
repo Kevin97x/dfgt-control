@@ -43,7 +43,24 @@ The next HID transport milestone should compare overlapped WriteFile with the ex
 
 The `--diagnostics-watchdog-overlapped` broker argument selects overlapped WriteFile only on the existing isolated watchdog-test pipe, with no control endpoint and the exact no-force report allowlist. It requires an eight-byte output report descriptor and keeps the existing native VID/PID check. Each request uses a reusable event and a 100 ms cancellation-request deadline. Late completion is a failure, even if cancellation loses a race. No fallback or replay through another transport occurs; the existing stop-sequence cleanup remains separate. The implementation drains cancellation before releasing the I/O buffer; the driver can delay that drain or submission, so this is not a guaranteed wall-clock bound or physical stop. No production transport default is changed.
 
-The new `overlapped-hid-output-smoke` CTest exercises actual overlapped output through a private named pipe: argument validation, exact bytes, event reuse and disconnected peer failure. It does not test HID compatibility or the cancellation path with a stalled HID driver. Those require further tests. Both build architectures include this test; CI pending. For hardware comparison, use the existing WatchdogProbe disconnect/expiry scenarios with motor power disconnected and all installed agent/broker/game processes stopped. Compare only IPC/USB results and elapsed times, not torque or hard timing bounds. Do not enable this mode for gameplay.
+The new `overlapped-hid-output-smoke` CTest exercises actual overlapped output through a private named pipe: argument validation, exact bytes, event reuse and disconnected peer failure. It does not test HID compatibility or the cancellation path with a stalled HID driver. Those require further tests. Both build architectures include this test; hosted Windows CI passed at 3d334ce (run 50009478670), including build/package and disposable installation lifecycle. A local x64 Release build also succeeded. For hardware comparison, use the existing WatchdogProbe disconnect/expiry scenarios with motor power disconnected and all installed agent/broker/game processes stopped. Compare only IPC/USB results and elapsed times, not torque or hard timing bounds. Do not enable this mode for gameplay.
+
+### Reference-wheel no-force A/B evidence (2026-12-17)
+
+Local revision: 3d334ce; native HID VID 046D / PID C29A. Both isolated broker modes successfully opened the physical reference wheel, acknowledged StopAll and the simulated lease, and closed the pipe on disconnect (109) or lease expiry (1460). All stop and range results were S_OK (0); the expiry probes reported Win32 233 and closedByBroker=true. Motor power was instructed to remain disconnected; the logs prove simulated force mode, not physical torque or power state.
+
+| Metric (GetTickCount64, ms) | Synchronous | Overlapped WriteFile |
+| --- | ---: | ---: |
+| Disconnect: acknowledgement to cleanup start | 0 | 16 |
+| Disconnect: cleanup start to end | 31 | 16 |
+| Disconnect: acknowledgement to cleanup end | 31 | 32 |
+| Expiry: acknowledgement to cleanup start | 359 | 359 |
+| Expiry: cleanup start to end | 16 | 16 |
+| Expiry: acknowledgement to cleanup end / probe closure | 375 | 375 |
+
+Each transport had one run per scenario. Tick resolution, scheduling and batching make these observations unsuitable for a performance claim. The 350 ms lease and 100 ms experimental cancellation-request deadline are distinct. No output timeout occurred in these runs; physical force, actual HID cancellation and hard timing guarantees remain unverified.
+
+The next revision extends the existing overlapped-output test with a private named pipe that is not drained, bounded filling attempts, actual pending-write cancellation (ERROR_OPERATION_ABORTED), and reuse of the event on a fresh session after the canceled operation drains. It checks the original timeout result rather than treating late completion as success. Optional per-attempt evidence distinguishes cancellation from an ordinary late write. This tests Windows pipe I/O, not cancellation behavior in a HID driver. No transport default or production force behavior changes. CI pending.
 
 ## Remaining safety gates before powered validation
 

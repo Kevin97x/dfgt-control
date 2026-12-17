@@ -5,6 +5,12 @@
 
 namespace dfgt::hid {
 
+// Optional per-attempt evidence for the isolated transport tests.
+struct OutputAttempt final {
+    bool cancellationRequested{};
+    DWORD completionError{ERROR_SUCCESS};
+};
+
 // Lab transport only. One reusable event, one outstanding write and no
 // fallback/replay. The deadline bounds the wait before cancellation is
 // requested, NOT the driver's completion or physical motor response.
@@ -16,7 +22,8 @@ public:
     OverlappedOutput& operator=(const OverlappedOutput&) = delete;
 
     HRESULT Send(HANDLE device, const dfgt::reports::OutputReport& report,
-                 DWORD timeoutMs) noexcept {
+                 DWORD timeoutMs, OutputAttempt* attempt = nullptr) noexcept {
+        if (attempt) *attempt = {};
         if (device == INVALID_HANDLE_VALUE || !device || !timeoutMs ||
             timeoutMs == INFINITE) return E_INVALIDARG;
         if (!event_) {
@@ -58,8 +65,11 @@ public:
             (wait == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE);
         // Even when cancellation loses a race, retain the original failure.
         // Do not release the stack buffer/OVERLAPPED until completion drains.
+        if (attempt) attempt->cancellationRequested = true;
         CancelIoEx(device, &operation);
-        GetOverlappedResult(device, &operation, &bytes, TRUE);
+        const BOOL completed = GetOverlappedResult(device, &operation, &bytes, TRUE);
+        const DWORD completionError = completed ? ERROR_SUCCESS : GetLastError();
+        if (attempt) attempt->completionError = completionError;
         return Failure(reason);
     }
 
