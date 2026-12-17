@@ -204,3 +204,11 @@ target_link_options(DfgtBrokerSessionFaultTests PRIVATE /guard:cf /DYNAMICBASE /
 target_link_libraries(DfgtBrokerSessionFaultTests PRIVATE hid advapi32)
 add_test(NAME broker-session-fault-injection COMMAND DfgtBrokerSessionFaultTests)
 set_tests_properties(broker-session-fault-injection PROPERTIES TIMEOUT 20)
+
+# Pure agent startup/automation policy, no process launches or HID access.
+add_executable(DfgtBrokerSafetyGateTests tests/BrokerSafetyGateTests.cpp)
+target_compile_features(DfgtBrokerSafetyGateTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtBrokerSafetyGateTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtBrokerSafetyGateTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtBrokerSafetyGateTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME agent-broker-safety-gate COMMAND DfgtBrokerSafetyGateTests)
