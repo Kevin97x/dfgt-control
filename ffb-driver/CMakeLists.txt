@@ -194,3 +194,13 @@ target_compile_definitions(DfgtStopSequenceTests PRIVATE WIN32_LEAN_AND_MEAN NOM
 target_compile_options(DfgtStopSequenceTests PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtStopSequenceTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME stop-sequence-fault-injection COMMAND DfgtStopSequenceTests)
+
+# Real broker session loop, private pipes and an inert fake device.
+add_executable(DfgtBrokerSessionFaultTests tests/BrokerSessionFaultTests.cpp)
+target_compile_features(DfgtBrokerSessionFaultTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtBrokerSessionFaultTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtBrokerSessionFaultTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtBrokerSessionFaultTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtBrokerSessionFaultTests PRIVATE hid advapi32)
+add_test(NAME broker-session-fault-injection COMMAND DfgtBrokerSessionFaultTests)
+set_tests_properties(broker-session-fault-injection PROPERTIES TIMEOUT 20)
