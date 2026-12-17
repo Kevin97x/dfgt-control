@@ -185,7 +185,8 @@ int CaptureInput(IDirectInputDevice8W* device) {
     result = device->SetDataFormat(&c_dfDIJoystick2);
     if (FAILED(result)) return Fail("SetDataFormat", result);
     Ranges ranges{};
-    constexpr DWORD offsets[]{DIJOFS_X, DIJOFS_Y, DIJOFS_Z};
+    // Windows SDK DIJOFS macros are not constant expressions under MSVC.
+    const DWORD offsets[]{DIJOFS_X, DIJOFS_Y, DIJOFS_Z};
     for (std::size_t i = 0; i < ranges.size(); ++i) {
         DIPROPRANGE range{};
         range.diph.dwSize = sizeof(range);

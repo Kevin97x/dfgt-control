@@ -337,3 +337,9 @@ the input qualification on both architectures. Any missed manual
 control is incomplete evidence, not automatically a defect. Plan
 production integration and OEM/game comparison with rollback and
 separate physical gates.
+
+Hosted #120 (50058442232) failed during x64 compilation of
+DirectInputInventory.cpp at the constexpr DIJOFS offset array (MSVC
+C2131). Use a const array with the same SDK-defined offsets. No change
+to capture policy, runtime provider, or regression assertions. Tests
+and packaging did not run in #120; replacement CI required.
