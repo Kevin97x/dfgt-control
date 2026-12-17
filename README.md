@@ -116,6 +116,11 @@ detaches the device and invalidates the current game session. Close
 the game first. See [effect ownership](docs/ARCHITECTURE.md#effect-ownership)
 for details and limitations.
 
+The configured 40–900 degree range remains available. The additional
+software boundary requires an active force lease. An idle game connection
+alone cannot turn the boundary motor force back on after a stop. Physical
+direction and feel still need validation on the reference wheel.
+
 ## Project status
 
 The upstream project reports validation on a physical DFGT with:

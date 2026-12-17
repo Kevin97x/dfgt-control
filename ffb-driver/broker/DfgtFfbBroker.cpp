@@ -18,6 +18,7 @@
 
 #include "../shared/BrokerProtocol.h"
 #include "../shared/DfgtReports.h"
+#include "../shared/SteeringRange.h"
 #include "../shared/StopSequence.h"
 #include "../shared/HidIoSafety.h"
 #include "../shared/OverlappedHidOutput.h"
@@ -31,11 +32,16 @@ namespace {
 constexpr DWORD kReadTimeoutMs = 350;
 // Experimental no-force transport only; cancellation drain can take longer.
 constexpr DWORD kLabOutputTimeoutMs = 100;
-constexpr std::uint32_t kRangeLockEngageLow = 256;
-constexpr std::uint32_t kRangeLockReleaseLow = 1024;
-constexpr std::uint32_t kRangeLockEngageHigh = 16127;
-constexpr std::uint32_t kRangeLockReleaseHigh = 15359;
 constexpr std::int32_t kRangeLockMagnitude = 3000;
+
+bool ValidProfile(const dfgt::ipc::control::Profile& profile) noexcept {
+    const auto gain = [](int v) { return v >= 0 && v <= 10000; };
+    return profile.id[dfgt::ipc::control::ProfileIdCharacters - 1] == L'\0' &&
+        dfgt::reports::SteeringRange::ValidDegrees(profile.rangeDegrees) &&
+        profile.boundaryForce >= 0 && profile.boundaryForce <= 5000 &&
+        gain(profile.overallGain) && gain(profile.springGain) &&
+        gain(profile.damperGain) && gain(profile.frictionGain) && gain(profile.periodicGain);
+}
 
 class HidDevice final {
 public:
@@ -159,31 +165,24 @@ public:
         const auto bounded = std::clamp(magnitude, -10000, 10000);
         const auto boundedPeriodic =
             std::clamp(periodicMagnitude, -10000, 10000);
-        baseConstant_ = static_cast<std::int32_t>(
+        const auto mixed = static_cast<std::int32_t>(
             static_cast<std::int64_t>(bounded) * overallGain_ / 10000 +
             static_cast<std::int64_t>(boundedPeriodic) *
                 periodicGain_ * overallGain_ / 10000 / 10000);
-        baseConstant_ =
-            std::clamp(baseConstant_, -10000, 10000);
-        if (rangeLockState_ != 0) return S_OK;
-        return baseConstant_ == 0
-            ? Send(dfgt::reports::StopSlotOne())
-            : SendConstant(dfgt::reports::Constant(baseConstant_));
+        const auto report = steering_.SetBase(mixed);
+        if (!report) return S_OK;
+        return mixed == 0 ? Send(*report) : SendConstant(*report);
     }
 
     HRESULT SetRange(std::int32_t degrees) noexcept {
-        if (degrees < 40 || degrees > 900) return E_INVALIDARG;
+        if (!dfgt::reports::SteeringRange::ValidDegrees(degrees)) return E_INVALIDARG;
         const auto result = Send(dfgt::reports::Range(degrees));
         if (FAILED(result)) return result;
-        rangeDegrees_ = degrees;
-        if (degrees == 900 && rangeLockState_ != 0) {
-            rangeLockState_ = 0;
-            return RestoreBaseConstant();
-        }
-        return S_OK;
+        const auto restore = steering_.SetDegrees(degrees);
+        return restore ? Send(*restore) : S_OK;
     }
 
-    HRESULT PollRangeLock(bool allowRangeForce = true) noexcept {
+    HRESULT PollRangeLock(ULONGLONG leaseDeadline) noexcept {
         if (!IsOpen()) return S_OK;
         if (readHandle_ == INVALID_HANDLE_VALUE || !readPending_)
             return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
@@ -224,28 +223,16 @@ public:
                     result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
                     break;
                 }
-                if (!allowRangeForce || noForceOutput_ || rangeDegrees_ >= 900) continue;
-                auto nextState = rangeLockState_;
-                if (rangeLockState_ == 0) {
-                    if (x <= kRangeLockEngageLow) nextState = -1;
-                    else if (x >= kRangeLockEngageHigh) nextState = 1;
-                } else if (
-                    rangeLockState_ < 0 &&
-                    x >= kRangeLockReleaseLow) {
-                    nextState = 0;
-                } else if (
-                    rangeLockState_ > 0 &&
-                    x <= kRangeLockReleaseHigh) {
-                    nextState = 0;
+                if (!dfgt::reports::SteeringRange::ValidPosition(x)) {
+                    result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+                    break;
                 }
-                if (nextState == rangeLockState_) continue;
-                rangeLockState_ = nextState;
-                result = rangeLockState_ == 0
-                    ? RestoreBaseConstant()
-                    : Send(dfgt::reports::Constant(
-                        rangeLockState_ < 0
-                            ? -boundaryForce_
-                            : boundaryForce_));
+                // A previous report in this batch may have blocked in HID.
+                // The caller checks expiry again after polling and disconnects.
+                if (!leaseDeadline || noForceOutput_ || steering_.Degrees() == 900 ||
+                    GetTickCount64() >= leaseDeadline) continue;
+                if (const auto report = steering_.Update(x, boundaryForce_))
+                    result = Send(*report);
             }
         }
         const auto nextRead = BeginRead();
@@ -258,8 +245,7 @@ public:
             [this](const dfgt::reports::OutputReport& report) noexcept {
                 return Send(report);
             });
-        baseConstant_ = 0;
-        rangeLockState_ = 0;
+        steering_.ClearOutput();
         return firstFailure;
     }
 
@@ -340,26 +326,12 @@ public:
             CloseHandle(handle_);
             handle_ = INVALID_HANDLE_VALUE;
         }
-        rangeDegrees_ = 900;
-        baseConstant_ = 0;
-        rangeLockState_ = 0;
+        steering_ = {};
         return result;
     }
 
     HRESULT ApplyProfile(
         const dfgt::ipc::control::Profile& profile) noexcept {
-        if (profile.id[dfgt::ipc::control::ProfileIdCharacters - 1] != L'\0' ||
-            profile.rangeDegrees < 40 ||
-            profile.rangeDegrees > 900 ||
-            !ValidGain(profile.overallGain) ||
-            profile.boundaryForce < 0 ||
-            profile.boundaryForce > 5000 ||
-            !ValidGain(profile.springGain) ||
-            !ValidGain(profile.damperGain) ||
-            !ValidGain(profile.frictionGain) ||
-            !ValidGain(profile.periodicGain)) {
-            return E_INVALIDARG;
-        }
         if (handle_ == INVALID_HANDLE_VALUE) {
             return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         }
@@ -378,7 +350,7 @@ public:
         return S_OK;
     }
 
-    bool RangeForceActive() const noexcept { return rangeLockState_ != 0; }
+    bool RangeForceActive() const noexcept { return steering_.Active(); }
 
     [[nodiscard]] bool IsOpen() const noexcept {
         return handle_ != INVALID_HANDLE_VALUE;
@@ -387,7 +359,7 @@ public:
     [[nodiscard]] dfgt::ipc::control::Status Status() const noexcept {
         dfgt::ipc::control::Status status{};
         status.connected = IsOpen() ? 1u : 0u;
-        status.rangeDegrees = rangeDegrees_;
+        status.rangeDegrees = steering_.Degrees();
         status.overallGain = overallGain_;
         status.boundaryForce = boundaryForce_;
         wcsncpy_s(
@@ -398,10 +370,6 @@ public:
     }
 
 private:
-    static bool ValidGain(std::int32_t value) noexcept {
-        return value >= 0 && value <= 10000;
-    }
-
     static std::int32_t ScaleGain(
         std::int32_t value,
         std::int32_t gain) noexcept {
@@ -409,12 +377,6 @@ private:
         return static_cast<std::int32_t>(
             static_cast<std::int64_t>(bounded) * gain / 10000);
     }
-    HRESULT RestoreBaseConstant() noexcept {
-        return baseConstant_ == 0
-            ? Send(dfgt::reports::StopSlotOne())
-            : Send(dfgt::reports::Constant(baseConstant_));
-    }
-
     HRESULT BeginRead() noexcept {
         if (readHandle_ == INVALID_HANDLE_VALUE || readEvent_ == nullptr) {
             return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
@@ -460,19 +422,22 @@ private:
         // No fallback or automatic retry of an uncertain experimental write.
         if (labOverlappedOutput_)
             return labOutput_.Send(handle_, report, kLabOutputTimeoutMs);
+        SetLastError(ERROR_SUCCESS);
         if (HidD_SetOutputReport(
                 handle_,
                 const_cast<std::uint8_t*>(report.data()),
                 static_cast<ULONG>(report.size()))) {
             return S_OK;
         }
-        DWORD written = 0;
-        const BOOL success = WriteFile(
-            handle_, report.data(), static_cast<DWORD>(report.size()),
-            &written, nullptr);
-        const DWORD error = success ? ERROR_SUCCESS : GetLastError();
-        return dfgt::safety::ExactWriteResult(
-            success, written, static_cast<DWORD>(report.size()), error);
+        return dfgt::safety::AfterReportFailure(GetLastError(), [&]() noexcept {
+            DWORD written = 0;
+            const BOOL success = WriteFile(
+                handle_, report.data(), static_cast<DWORD>(report.size()),
+                &written, nullptr);
+            const DWORD error = success ? ERROR_SUCCESS : GetLastError();
+            return dfgt::safety::ExactWriteResult(
+                success, written, static_cast<DWORD>(report.size()), error);
+        });
     }
 
     dfgt::reports::ConstantReportCache constantCache_;
@@ -488,9 +453,7 @@ private:
     std::array<std::uint8_t, 64> readBuffer_{};
     DWORD inputReportBytes_{0};
     bool readPending_{false};
-    std::int32_t rangeDegrees_{900};
-    std::int32_t baseConstant_{0};
-    std::int32_t rangeLockState_{0};
+    dfgt::reports::SteeringRange steering_;
     std::int32_t overallGain_{10000};
     std::int32_t boundaryForce_{kRangeLockMagnitude};
     std::int32_t springGain_{10000};
@@ -564,7 +527,10 @@ DWORD CheckClientSafety(State& state, bool forceActive,
             return ERROR_TIMEOUT;
         // A connected pipe alone is not an open game session. In particular
         // a Close response must never re-engage boundary force after StopAll.
-        const auto result = state.device.PollRangeLock(state.ffbClientConnected);
+        // StopAll and Constant(0,0) disarm the lease even while a game
+        // remains connected. Continue reading, but never regenerate force.
+        const auto result = state.device.PollRangeLock(
+            state.ffbClientConnected && forceActive ? leaseDeadline : 0);
         if (FAILED(result)) {
             state.lastResult = result;
             LatchFailureLocked(state, result);
@@ -578,12 +544,11 @@ DWORD CheckClientSafety(State& state, bool forceActive,
 
 template<class State>
 DWORD ReadMessageWithTimeout(
-    HANDLE pipe,
+    dfgt::pipe::Operation& operation, HANDLE pipe,
     dfgt::ipc::Message& message,
     bool forceActive,
     ULONGLONG leaseDeadline,
     State& state) {
-    dfgt::pipe::Operation operation;
     return operation.Transfer(pipe, false, &message,
         static_cast<DWORD>(sizeof(message)),
         [&]() noexcept { return CheckClientSafety(state, forceActive, leaseDeadline); });
@@ -660,8 +625,9 @@ HRESULT ProcessMessage(
     case Command::SetRange:
         if (!opened) return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         {
+            if (!dfgt::reports::SteeringRange::ValidDegrees(message.value)) return E_INVALIDARG;
             const auto result = state.device.SetRange(message.value);
-            if (FAILED(result) && result != E_INVALIDARG) {
+            if (FAILED(result)) {
                 LatchFailureLocked(state, result);
                 forceActive = true; // output state is uncertain; force cleanup
             }
@@ -736,13 +702,13 @@ HRESULT ProcessMessage(
 }
 
 template<class State>
-DWORD WriteResponse(HANDLE pipe, std::uint32_t sequence, HRESULT result,
+DWORD WriteResponse(dfgt::pipe::Operation& operation, HANDLE pipe,
+                    std::uint32_t sequence, HRESULT result,
                     State& state, bool forceActive, ULONGLONG leaseDeadline) {
     dfgt::ipc::Response response{};
     response.sequence = sequence;
     response.result = result;
     const auto responseDeadline = GetTickCount64() + kReadTimeoutMs;
-    dfgt::pipe::Operation operation;
     return operation.Transfer(pipe, true, &response,
         static_cast<DWORD>(sizeof(response)), [&]() noexcept -> DWORD {
             const auto safety = CheckClientSafety(state, forceActive, leaseDeadline);
@@ -891,6 +857,8 @@ int RunClient(
             std::wcerr << L"Timing capture unavailable.\n";
         }
     }
+    // The session has one sequential, fully drained transfer at a time.
+    dfgt::pipe::Operation operation;
     bool opened = false;
     const auto& forceActive = state.forceActive;
     std::uint64_t messageCount = 0;
@@ -903,7 +871,7 @@ int RunClient(
     for (;;) {
         dfgt::ipc::Message message{};
         const auto readStatus = ReadMessageWithTimeout(
-            pipe, message, forceActive, leaseDeadline, state);
+            operation, pipe, message, forceActive, leaseDeadline, state);
         if (readStatus != ERROR_SUCCESS) {
             const auto cleanupStart = GetTickCount64();
             const bool wasActive = forceActive;
@@ -966,7 +934,6 @@ int RunClient(
             response.sequence = message.sequence;
             response.result = result;
             const auto deadline = GetTickCount64() + kReadTimeoutMs;
-            dfgt::pipe::Operation operation;
             const auto writeStatus = operation.Transfer(pipe, true, &response,
                 static_cast<DWORD>(sizeof(response)), [&]() noexcept -> DWORD {
                     return GetTickCount64() >= deadline ? ERROR_TIMEOUT : ERROR_SUCCESS;
@@ -1022,7 +989,7 @@ int RunClient(
             leaseDeadline = GetTickCount64() + kReadTimeoutMs;
         }
         const auto writeStatus = WriteResponse(
-            pipe, message.sequence, result, state, forceActive, leaseDeadline);
+            operation, pipe, message.sequence, result, state, forceActive, leaseDeadline);
         if (diagnostics) {
             std::wcout << L"{\"event\":\"response-status\",\"sequence\":"
                 << message.sequence << L",\"win32\":" << writeStatus
@@ -1113,7 +1080,7 @@ HRESULT ProcessControlRequest(
         // generating range-lock force. The FFB loop owns active maintenance.
         if (SUCCEEDED(state.faultLatch) && state.device.IsOpen() &&
             !state.ffbClientConnected) {
-            const auto health = state.device.PollRangeLock(false);
+            const auto health = state.device.PollRangeLock(0);
             if (FAILED(health)) {
                 LatchFailureLocked(state, health);
                 LatchFailureLocked(state, state.device.StopAll());
@@ -1167,13 +1134,14 @@ HRESULT ProcessControlRequest(
         break;
     case Command::ApplyProfile:
         if (state.parked) return HRESULT_FROM_WIN32(ERROR_NOT_READY);
+        if (!ValidProfile(request.profile)) return E_INVALIDARG;
         // Never acknowledge new gains while earlier reports remain in use.
         // Busy is a pre-write refusal. Do not retry an uncertain HID failure.
         if (state.forceActive || state.sessionRevoked || state.device.RangeForceActive())
             return HRESULT_FROM_WIN32(ERROR_BUSY);
         result = state.device.ApplyProfile(request.profile);
-        // Invalid profiles and absent hardware are normal request errors.
-        if (FAILED(result) && result != E_INVALIDARG && state.device.IsOpen()) {
+        // Even ERROR_INVALID_PARAMETER is an output failure after validation.
+        if (FAILED(result) && state.device.IsOpen()) {
             LatchFailureLocked(state, result);
             LatchFailureLocked(state, state.device.StopAll());
         }

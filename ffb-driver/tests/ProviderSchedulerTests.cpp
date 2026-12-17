@@ -5,6 +5,7 @@
 #define wmain DfgtBrokerUnusedEntryPoint
 #include "../broker/DfgtFfbBroker.cpp"
 #undef wmain
+#include <psapi.h>
 #include <chrono>
 #include <iostream>
 
@@ -55,7 +56,33 @@ struct InertDevice {
     }
 };
 
+using MeasureClock = std::chrono::steady_clock;
+using Microseconds = std::chrono::microseconds;
+
+struct ActiveCapture {
+    dfgt::timing::Samples<2048> intervals, statusCalls;
+    MeasureClock::time_point previous{};
+    dfgt::reports::OutputReport last{};
+    unsigned repeated{}, late{};
+    DWORD delayMs{};
+
+    void Record(LONG magnitude) {
+        const auto now = MeasureClock::now();
+        const auto report = dfgt::reports::Constant(magnitude);
+        if (previous != MeasureClock::time_point{}) {
+            const auto dt = std::chrono::duration_cast<Microseconds>(now - previous).count();
+            intervals.Add(0, dt);
+            if (dt > 2000) ++late;
+            if (report == last) ++repeated;
+        }
+        last = report;
+        previous = now;
+        if (delayMs) Sleep(delayMs);
+    }
+};
+
 struct Endpoint : InertDevice {
+    std::atomic<ActiveCapture*> capture{};
     // Only the private server thread invokes the real command dispatcher.
     struct State {
         std::mutex mutex;
@@ -103,6 +130,7 @@ struct Endpoint : InertDevice {
                 // provider cannot assume that the write had no effect.
                 if (m.command == fail) reply.result = E_ACCESSDENIED;
                 if (m.command == Command::Constant) {
+                    if (auto* sample = capture.load()) sample->Record(m.value);
                     if (!m.value && !m.auxiliary) {
                         ++zeroes;
                         if (const auto delay = zeroDelayMs.load()) Sleep(delay);
@@ -121,7 +149,7 @@ struct Endpoint : InertDevice {
         });
     }
     ~Endpoint() {
-        server.join();
+        if (server.joinable()) server.join();
         CloseHandle(pipe);
     }
 };
@@ -270,6 +298,122 @@ DWORD Condition(Session& s, DWORD id, LONG strength, DWORD duration = INFINITE,
     e.cbTypeSpecificParams = sizeof(parameters);
     Check(s.driver.DownloadEffect(1, id, &handle, &e, flags) == S_OK, "condition");
     return handle;
+}
+
+void CustomCapacity(bool measure) {
+    Session s;
+    std::array<LONG, 4096> samples{};
+    samples.front() = 750;
+    DICUSTOMFORCE custom{1, 1000000, static_cast<DWORD>(samples.size()), samples.data()};
+    auto e = s.e;
+    e.dwDuration = INFINITE;
+    e.lpvTypeSpecificParams = &custom;
+    e.cbTypeSpecificParams = sizeof(custom);
+    auto& d = s.driver;
+    DWORD h{};
+    const auto start = MeasureClock::now();
+    for (unsigned i = 0; i < (measure ? 10000u : 2u); ++i) {
+        Check(d.DownloadEffect(1, kCustomForceEffectId, &h, &e, DIEP_NODOWNLOAD) == S_OK &&
+            !h, "validate maximum custom");
+    }
+    if (measure) std::cout << "customValidationUs=" << std::chrono::duration_cast<Microseconds>(
+        MeasureClock::now() - start).count() << std::endl;
+    samples.back() = 10001;
+    Check(d.DownloadEffect(1, kCustomForceEffectId, &h, &e, DIEP_NODOWNLOAD) ==
+        DIERR_INVALIDPARAM && !h, "invalid last sample");
+    samples.back() = 0;
+    ++custom.cSamples;
+    Check(d.DownloadEffect(1, kCustomForceEffectId, &h, &e, 0) == DIERR_INVALIDPARAM && !h,
+        "oversized sample count");
+    --custom.cSamples;
+    for (unsigned i = 1; i < kMaximumEffects; ++i) {
+        h = 0;
+        Check(d.DownloadEffect(1, kCustomForceEffectId, &h, &e, 0) == S_OK && h,
+            "custom capacity");
+    }
+    DWORD extra{};
+    Check(d.DownloadEffect(1, kCustomForceEffectId, &extra, &e, 0) == DIERR_DEVICEFULL &&
+        !extra, "bounded effect store");
+    samples.front() = -750;
+    Check(d.StartEffect(1, h, 0, 1) == S_OK && s.endpoint.value == 750,
+        "download owns sample data");
+    Check(s.End() == S_OK, "custom cleanup");
+}
+
+void HeartbeatCadence() {
+    Session s;
+    DIRAMPFORCE ramp{100, 9000};
+    s.e.dwDuration = 2000000;
+    s.e.lpvTypeSpecificParams = &ramp;
+    s.e.cbTypeSpecificParams = sizeof(ramp);
+    const auto start = MeasureClock::now();
+    Check(s.driver.DownloadEffect(1, kRampEffectId, &s.handle, &s.e, DIEP_START) == S_OK,
+        "active ramp");
+    Await([&] { return s.endpoint.constants >= 12 && s.endpoint.beats >= 3; }, "active ramp beats");
+    const auto beats = s.endpoint.beats.load();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        MeasureClock::now() - start).count();
+    Check(beats <= 1 + elapsed / 100, "heartbeat frequency independent of samples");
+    s.CommandOk(DISFFC_STOPALL);
+    const auto stopped = s.endpoint.beats.load();
+    Sleep(130);
+    Check(s.endpoint.beats == stopped && !s.endpoint.leased && !s.endpoint.value,
+        "no stale heartbeat after stop");
+    Check(s.End() == S_OK, "ramp cleanup");
+}
+
+void MeasureActive(DWORD delayMs) {
+    ActiveCapture capture;
+    capture.delayMs = delayMs;
+    Session s;
+    auto& p = s.endpoint;
+    Condition(s, 7, 3000);
+    Condition(s, 8, 2000);
+    Condition(s, 10, 1000);
+    DIRAMPFORCE ramp{100, 1600};
+    s.e.dwDuration = 3000000;
+    s.e.lpvTypeSpecificParams = &ramp;
+    s.e.cbTypeSpecificParams = sizeof(ramp);
+    Check(s.driver.DownloadEffect(1, kRampEffectId, &s.handle, &s.e, 0) == S_OK, "ramp");
+    p.capture = &capture;
+    ULONG64 before{}, after{};
+    Check(QueryProcessCycleTime(GetCurrentProcess(), &before) != 0, "active cycles");
+    const auto cpu = CpuTime();
+    const auto beats = p.beats.load();
+    const auto start = MeasureClock::now();
+    Check(s.driver.StartEffect(1, s.handle, 0, 1) == S_OK, "ramp start");
+    while (MeasureClock::now() - start < 2s) {
+        DWORD status{};
+        const auto t = MeasureClock::now();
+        Check(s.driver.GetEffectStatus(1, s.handle, &status) == S_OK &&
+            status == DIEGES_PLAYING, "active status");
+        capture.statusCalls.Add(0, std::chrono::duration_cast<Microseconds>(
+            MeasureClock::now() - t).count());
+        Sleep(5);
+    }
+    const auto elapsed = std::chrono::duration<double>(MeasureClock::now() - start).count();
+    const auto elapsedCpu = CpuTime() - cpu;
+    Check(QueryProcessCycleTime(GetCurrentProcess(), &after) != 0, "active cycles");
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    Check(GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(
+        &memory), sizeof(memory)) != 0, "private bytes");
+    Check(s.End() == S_OK, "active cleanup");
+    p.server.join();
+    const auto gaps = capture.intervals.Finish();
+    const auto queries = capture.statusCalls.Finish();
+    Check(!gaps.dropped && !queries.dropped && gaps.count && queries.count &&
+        gaps.count + 1 == p.constants && !p.zeroes, "complete samples");
+    std::cout << "delayMs=" << delayMs << " seconds=" << elapsed
+        << " cycles=" << after - before << " cpuMs=" << static_cast<double>(elapsedCpu) / 10000
+        << " privateBytes=" << memory.PrivateUsage << " beats=" << p.beats - beats
+        << " repeatedBytes=" << capture.repeated << " over2ms=" << capture.late;
+    const auto print = [](const char* name, const dfgt::timing::Summary& stats) {
+        std::cout << " " << name << "(n,p50,p95,p99,max)=" << stats.count << ","
+            << stats.p50 << "," << stats.p95 << "," << stats.p99 << "," << stats.maximum;
+    };
+    print("gapUs", gaps);
+    print("statusUs", queries);
+    std::cout << std::endl;
 }
 
 void MixedEffects() {
@@ -493,11 +637,20 @@ int main(int argc, char** argv) {
         GetCurrentProcessId()) > 0, "pipe name");
     const bool measure = argc == 2 && std::strcmp(argv[1], "--measure") == 0;
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", L"0") != 0, "fast start off");
+    if (argc == 2 && std::strcmp(argv[1], "--active") == 0) {
+        Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", L"0") != 0, "baseline");
+        CustomCapacity(true);
+        MeasureActive(0);
+        MeasureActive(1);
+        return 0;
+    }
     for (const auto option : {L"0", L"1"}) {
         Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", option) != 0, "mode");
         std::cout << "idleScheduler=" << (option[0] == L'1') << " ";
         Expiry(measure);
         StateChanges();
+        CustomCapacity(false);
+        HeartbeatCadence();
         MixedEffects();
         Ownership();
         PeriodicAndDeadlines();

@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "../shared/DfgtReports.h"
+#include "../shared/SteeringRange.h"
 #include "../shared/DfgtNativeMode.h"
 #include "../shared/FastStartGate.h"
 #include "../shared/IdleScheduler.h"
@@ -96,7 +97,7 @@ int main() {
     using dfgt::native_mode::BuildNativeModeReports;
     const auto require = [](bool condition, const char* name) {
         if (!condition) {
-            std::cerr << name << " native-mode check failed\n";
+            std::cerr << name << " check failed\n";
             std::exit(1);
         }
     };
@@ -194,6 +195,34 @@ int main() {
     fast.RecordStop(true, true);
     require(fast.Consume(true) && !fast.Consume(true), "fast-start-one-use");
 
+    using namespace dfgt::reports;
+    SteeringRange range;
+    require(!SteeringRange::ValidDegrees(39) && SteeringRange::ValidDegrees(40) &&
+        SteeringRange::ValidDegrees(900) && !SteeringRange::ValidDegrees(901), "degrees");
+    require(SteeringRange::ValidPosition(16383) && !SteeringRange::ValidPosition(16384) &&
+        !SteeringRange::ValidPosition(UINT_MAX), "steering-axis");
+    require(!range.Update(0, 3000) && !range.Update(16383, 3000), "full travel");
+    require(!range.SetDegrees(40) && range.SetBase(500) == Constant(500), "base");
+    require(!range.Update(257, 3000) && range.Update(256, 3000) == Constant(-3000) &&
+        !range.Update(0, 3000) && !range.Update(1023, 3000), "left hysteresis");
+    require(!range.SetBase(-750) && range.Update(1024, 3000) == Constant(-750) &&
+        !range.Active(), "restore latest base");
+    require(!range.Update(16126, 3000) && range.Update(16127, 3000) == Constant(3000) &&
+        !range.Update(16383, 3000) && !range.Update(15360, 3000), "right hysteresis");
+    require(!range.SetBase(0) && range.Update(15359, 3000) == StopSlotOne(), "zero restore");
+    require(range.Update(0, INT_MAX) == Constant(-5000) &&
+        range.Update(16383, 3000) == StopSlotOne() && !range.SetBase(650) &&
+        range.Update(16383, 3000) == Constant(3000), "opposite edge");
+    require(range.Update(0, 3000) == StopSlotOne() &&
+        range.Update(8192, 3000) == Constant(650), "crossing to center");
+    require(range.Update(0, 3000) && range.SetDegrees(900) == Constant(650) &&
+        !range.SetDegrees(900) && !range.Active(), "release at 900");
+    range.SetDegrees(540);
+    require(range.Update(0, 3000).has_value(), "engage before stop");
+    range.ClearOutput();
+    require(!range.Active() && !range.Update(8192, 3000) && range.Degrees() == 540 &&
+        range.Update(0, 3000) && range.Update(8192, 3000) == StopSlotOne(), "stop clears base");
+
     using dfgt::timing::NeedsTimerWork;
     require(!NeedsTimerWork(false, 0, 0), "idle-scheduler-idle");
     require(NeedsTimerWork(true, 0, 0), "idle-scheduler-playing-or-delayed");
@@ -201,6 +230,6 @@ int main() {
     require(NeedsTimerWork(false, 0, -1), "idle-scheduler-periodic-reconcile");
 
     std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,"
-                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"idleSchedulerChecks\":4,\"passed\":true}\n";
+                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"idleSchedulerChecks\":4,\"rangeChecks\":13,\"passed\":true}\n";
     return 0;
 }

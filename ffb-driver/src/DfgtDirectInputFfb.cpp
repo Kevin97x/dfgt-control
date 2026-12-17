@@ -123,9 +123,8 @@ public:
         : heartbeat_([this](std::stop_token stop) { HeartbeatLoop(stop); }) {}
 
     ~BrokerTransport() {
-        active_ = false;
         heartbeat_.request_stop();
-        heartbeatWake_.notify_all();
+        if (heartbeat_.joinable()) heartbeat_.join();
         StopAll();
         Close();
     }
@@ -247,6 +246,10 @@ public:
 private:
     HRESULT Send(dfgt::ipc::Message& message) noexcept {
         std::scoped_lock lock(mutex_);
+        return ExchangeLocked(message);
+    }
+
+    HRESULT ExchangeLocked(dfgt::ipc::Message& message) noexcept {
         using dfgt::ipc::Command;
         const auto command = message.command;
         if (command == Command::Heartbeat && !active_) return S_FALSE;
@@ -268,8 +271,9 @@ private:
         } else if (command == Command::StopAll) {
             active_ = false;
         } else if (command != Command::Open && command != Command::Heartbeat) {
+            const bool wasActive = active_;
             active_ = command != Command::Constant || message.value || message.auxiliary;
-            heartbeatWake_.notify_all();
+            if (active_ && !wasActive) heartbeatWake_.notify_one();
         }
         return FAILED(Failure()) ? Failure() : result;
     }
@@ -313,23 +317,26 @@ private:
     }
 
     void HeartbeatLoop(std::stop_token stop) noexcept {
-        std::mutex waitMutex;
-        std::unique_lock waitLock(waitMutex);
-        while (!stop.stop_requested()) {
-            heartbeatWake_.wait_for(waitLock, std::chrono::milliseconds(100));
-            if (stop.stop_requested() || !active_) continue;
+        // The broker renews the lease on acknowledged force commands too.
+        // Wake on activation, then keep the 100 ms cadence independent of
+        // render frequency. Never enqueue a beat behind an acknowledged stop.
+        std::unique_lock lock(mutex_);
+        while (heartbeatWake_.wait(lock, stop, [this] { return active_; })) {
+            if (stop.stop_requested()) break;
             dfgt::ipc::Message message{};
             message.command = dfgt::ipc::Command::Heartbeat;
-            Send(message);
+            ExchangeLocked(message);
+            heartbeatWake_.wait_for(lock, stop, std::chrono::milliseconds(100),
+                [] { return false; });
         }
     }
 
     HANDLE pipe_{INVALID_HANDLE_VALUE};
     std::mutex mutex_;
-    std::atomic<bool> active_{false};
+    bool active_{};
     std::atomic<HRESULT> failure_{S_OK};
     std::uint32_t sequence_{};
-    std::condition_variable heartbeatWake_;
+    std::condition_variable_any heartbeatWake_;
     std::jthread heartbeat_;
 };
 
@@ -550,7 +557,8 @@ public:
             static_cast<unsigned long>(flags),
             static_cast<unsigned long>(*handle));
         EffectState candidate{};
-        const auto parseResult = ParseEffect(effectId, *effect, candidate);
+        const auto parseResult = ParseEffect(effectId, *effect, candidate,
+            (flags & DIEP_NODOWNLOAD) != 0);
         LogDiagnostic(
             "DownloadEffect parse=0x%08lX magnitude=%ld gain=%lu duration=%lu",
             static_cast<unsigned long>(parseResult),
@@ -569,8 +577,12 @@ public:
                    effects_.contains(nextHandle_)) {
                 ++nextHandle_;
             }
+            try {
+                effects_.try_emplace(nextHandle_);
+            } catch (const std::bad_alloc&) {
+                return E_OUTOFMEMORY;
+            }
             *handle = nextHandle_++;
-            effects_.emplace(*handle, EffectState{});
         } else if (!effects_.contains(*handle)) {
             return DIERR_NOTDOWNLOADED;
         }
@@ -707,7 +719,7 @@ private:
     static HRESULT ParseEffect(
         DWORD effectId,
         const DIEFFECT& source,
-        EffectState& target) noexcept {
+        EffectState& target, bool validateOnly) noexcept {
         if (source.dwSize < sizeof(DIEFFECT) ||
             source.dwGain > 10000 ||
             source.lpvTypeSpecificParams == nullptr ||
@@ -820,7 +832,7 @@ private:
             if (source.cbTypeSpecificParams != sizeof(DICUSTOMFORCE)) {
                 return DIERR_INVALIDPARAM;
             }
-            const auto& parameters =
+            const auto parameters =
                 *static_cast<const DICUSTOMFORCE*>(source.lpvTypeSpecificParams);
             constexpr DWORD kMaximumCustomSamples = 4096;
             if (parameters.cChannels != 1 ||
@@ -832,14 +844,20 @@ private:
                 parameters.rglForceData == nullptr) {
                 return DIERR_INVALIDPARAM;
             }
-            target.customSamples.assign(
-                parameters.rglForceData,
-                parameters.rglForceData + parameters.cSamples);
-            if (std::ranges::any_of(
-                    target.customSamples,
-                    [](LONG sample) { return sample < -10000 || sample > 10000; })) {
-                return DIERR_INVALIDPARAM;
+            const auto invalid = [](LONG sample) { return sample < -10000 || sample > 10000; };
+            const auto* begin = parameters.rglForceData;
+            const auto* end = begin + parameters.cSamples;
+            if (validateOnly) {
+                // No data survives a NODOWNLOAD call. Validate in place.
+                return std::any_of(begin, end, invalid) ? DIERR_INVALIDPARAM : S_OK;
             }
+            try {
+                target.customSamples.assign(begin, end);
+            } catch (const std::bad_alloc&) {
+                return E_OUTOFMEMORY;
+            }
+            // Validate the owned copy, never trust a prior caller-buffer check.
+            if (std::ranges::any_of(target.customSamples, invalid)) return DIERR_INVALIDPARAM;
             target.kind = EffectKind::Custom;
             target.customSamplePeriodUs = parameters.dwSamplePeriod;
             return S_OK;
@@ -956,6 +974,10 @@ private:
         std::int64_t periodicSum = 0;
         for (auto& [_, effect] : effects_) {
             if (!effect.playing || (effect.hasDeadline && now >= effect.deadline)) continue;
+            // Conditions have native slots and are never software samples.
+            if (effect.kind == EffectKind::Spring || effect.kind == EffectKind::Damper ||
+                effect.kind == EffectKind::Inertia || effect.kind == EffectKind::Friction ||
+                !effect.gain || !globalGain_) continue;
             const auto value = EvaluateEffect(effect, now);
             if (effect.kind == EffectKind::Square ||
                 effect.kind == EffectKind::Sine ||

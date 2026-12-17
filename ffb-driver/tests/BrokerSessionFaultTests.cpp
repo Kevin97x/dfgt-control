@@ -41,9 +41,9 @@ struct FakeDevice {
         return nativeResult;
     }
     HRESULT Open(const wchar_t*) noexcept { ++openCalls; open = true; return S_OK; }
-    HRESULT PollRangeLock(bool allowRangeForce = true) noexcept {
+    HRESULT PollRangeLock(ULONGLONG leaseDeadline) noexcept {
         ++pollCalls;
-        if (!allowRangeForce) ++idlePollCalls;
+        if (!leaseDeadline) ++idlePollCalls;
         return pollResult;
     }
     HRESULT ApplyProfile(const dfgt::ipc::control::Profile&) noexcept {
@@ -483,6 +483,8 @@ bool RunSlotTransitions() {
     };
     const auto busy = HRESULT_FROM_WIN32(ERROR_BUSY);
     if (send(Command::Open) != S_OK) return false;
+    if (CheckClientSafety(state, false, GetTickCount64() + 1000) != ERROR_SUCCESS ||
+        state.device.idlePollCalls != 1) return false;
     state.device.boundary = true;
     if (ProcessControlRequest(request, state) != busy || state.device.profileCalls) return false;
     state.device.boundary = false;
@@ -490,14 +492,18 @@ bool RunSlotTransitions() {
         if (send(command, 500) != S_OK || !state.forceActive ||
             ProcessControlRequest(request, state) != busy || state.device.profileCalls ||
             send(Command::Constant, 500) != S_OK || !state.forceActive ||
+            CheckClientSafety(state, true, GetTickCount64() + 1000) != ERROR_SUCCESS ||
             send(Command::Constant, 0) != S_OK || state.forceActive ||
+            CheckClientSafety(state, false, GetTickCount64() + 1000) != ERROR_SUCCESS ||
             send(command, 500) != S_OK || !state.forceActive ||
             send(Command::Heartbeat) != S_OK || !state.forceActive ||
             CheckClientSafety(state, state.forceActive, GetTickCount64()) != ERROR_TIMEOUT)
             return false;
     }
-    if (state.device.conditions != 6 || state.device.stopCalls != 3 ||
+    if (state.device.pollCalls != 7 || state.device.idlePollCalls != 4 ||
+        state.device.conditions != 6 || state.device.stopCalls != 3 ||
         send(Command::StopAll) != S_OK || state.forceActive ||
+        CheckClientSafety(state, false, 0) != ERROR_SUCCESS || state.device.idlePollCalls != 5 ||
         ProcessControlRequest(request, state) != S_OK || state.device.profileCalls != 1)
         return false;
 
@@ -518,6 +524,26 @@ bool RunSlotTransitions() {
     if (CheckClientSafety(other, false, 0) != ERROR_SUCCESS ||
         other.device.idlePollCalls != 1) return false;
 
+    FakeState invalid;
+    invalid.device.open = true;
+    opened = true;
+    request.command = Control::ApplyProfile;
+    request.profile.rangeDegrees = 39;
+    if (ProcessControlRequest(request, invalid) != E_INVALIDARG ||
+        invalid.device.profileCalls || invalid.faultLatch != S_OK) return false;
+    request.profile.rangeDegrees = 900;
+    invalid.device.profileResult = E_INVALIDARG;
+    if (ProcessControlRequest(request, invalid) != E_INVALIDARG ||
+        invalid.faultLatch != E_INVALIDARG || invalid.device.stopCalls != 1) return false;
+    FakeState rangeError;
+    rangeError.device.open = true;
+    rangeError.device.ranges[0] = E_INVALIDARG;
+    if (ProcessMessage(MakeMessage(Command::SetRange, 901), rangeError, opened, false) !=
+            E_INVALIDARG || rangeError.device.rangeCalls || rangeError.faultLatch != S_OK ||
+        ProcessMessage(MakeMessage(Command::SetRange, 540), rangeError, opened, false) !=
+            E_INVALIDARG || rangeError.faultLatch != E_INVALIDARG || !rangeError.forceActive)
+        return false;
+
     FakeState profileFailure;
     profileFailure.device.open = true;
     profileFailure.device.profileResult = busy;
@@ -533,6 +559,65 @@ bool RunSlotTransitions() {
         MakeMessage(Command::Friction)}, {S_OK, E_FAIL}, 1, 150) &&
         failed.device.conditions == 1 && failed.device.stopCalls == 1 &&
         failed.faultLatch == E_FAIL && !failed.ffbClientConnected;
+}
+
+bool RunDispatch(unsigned count) {
+    // Same request/response path as a game session, with an inert device.
+    FakeState state;
+    const auto name = std::wstring(L"\\\\.\\pipe\\DfgtDispatch.") +
+        std::to_wstring(GetCurrentProcessId());
+    TestHandle server(CreateNamedPipeW(name.c_str(),
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 4096, 4096, 0, nullptr));
+    if (!server.valid()) return false;
+    TestHandle client(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+        nullptr, OPEN_EXISTING, 0, nullptr));
+    dfgt::pipe::Operation connect;
+    if (!client.valid() || connect.Connect(server.get()) != ERROR_SUCCESS) return false;
+
+    std::thread broker([&] {
+        RunClient(server.get(), state, false, false, false, false);
+        // Keep the last response readable until the client consumes it.
+        FlushFileBuffers(server.get());
+        DisconnectNamedPipe(server.get());
+    });
+    unsigned sequence{};
+    const auto exchange = [&](Message m) {
+        m.sequence = ++sequence;
+        Response response{};
+        DWORD bytes{};
+        return WriteFile(client.get(), &m, sizeof(m), &bytes, nullptr) && bytes == sizeof(m) &&
+            ReadFile(client.get(), &response, sizeof(response), &bytes, nullptr) &&
+            bytes == sizeof(response) && response.sequence == sequence &&
+            response.magic == dfgt::ipc::Magic && response.version == dfgt::ipc::Version &&
+            response.size == sizeof(response) && response.result == S_OK;
+    };
+    dfgt::timing::Samples<4096> latency;
+    bool ok = exchange(MakeMessage(Command::Open));
+    ULONG64 before{}, after{};
+    ok = ok && QueryProcessCycleTime(GetCurrentProcess(), &before);
+    for (unsigned i = 0; ok && i < count; ++i) {
+        const auto start = SessionTiming::Now();
+        ok = exchange(MakeMessage(Command::Constant, i % 2 ? 300 : 500));
+        latency.Add(start, SessionTiming::Now());
+    }
+    const bool captured = QueryProcessCycleTime(GetCurrentProcess(), &after) != FALSE;
+    if (!ok || !exchange(MakeMessage(Command::Close))) {
+        DisconnectNamedPipe(server.get());
+        broker.join();
+        return false;
+    }
+    broker.join();
+    LARGE_INTEGER hz{};
+    const auto stats = latency.Finish();
+    if (!captured || !QueryPerformanceFrequency(&hz) || !hz.QuadPart ||
+        state.faultLatch != S_OK || state.device.constantCalls != count ||
+        state.device.stopCalls != 1 || stats.count != count || stats.dropped) return false;
+    std::cout << "dispatch n=" << count << " cycles=" << after - before
+        << " Hz=" << hz.QuadPart << " RTTticks(p50,p95,p99,max)="
+        << stats.p50 << "," << stats.p95 << "," << stats.p99 << "," << stats.maximum << "\n";
+    return true;
 }
 
 bool RunTimingLab() {
@@ -556,7 +641,10 @@ bool RunTimingLab() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--dispatch")
+        return RunDispatch(4096) ? 0 : 1;
+    if (!RunDispatch(128)) return 8;
     for (unsigned scenario = 0; scenario < 11; ++scenario) {
         if (!Run(scenario)) {
             std::cerr << "Broker session scenario failed: " << scenario << "\n";

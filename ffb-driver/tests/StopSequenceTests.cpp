@@ -66,6 +66,17 @@ int main() {
              OutputReport{0x01, 0xF3, 0, 0, 0, 0, 0, 0}}) {
         if (AllowedWithoutForce(report)) return 5;
     }
+    unsigned writes{};
+    auto alternate = [&]() noexcept { ++writes; return E_HANDLE; };
+    for (DWORD error : {ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_TIMEOUT,
+                        ERROR_OPERATION_ABORTED, ERROR_DEVICE_NOT_CONNECTED, ERROR_SUCCESS}) {
+        if (dfgt::safety::AfterReportFailure(error, alternate) !=
+            HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE) || writes) return 7;
+    }
+    for (DWORD error : {ERROR_NOT_SUPPORTED, ERROR_INVALID_FUNCTION}) {
+        if (dfgt::safety::AfterReportFailure(error, alternate) != E_HANDLE) return 8;
+    }
+    if (writes != 2) return 9;
     using dfgt::safety::ExactWriteResult;
     if (ExactWriteResult(TRUE, 8, 8, ERROR_ACCESS_DENIED) != S_OK ||
         ExactWriteResult(TRUE, 7, 8, ERROR_SUCCESS) != HRESULT_FROM_WIN32(ERROR_WRITE_FAULT) ||

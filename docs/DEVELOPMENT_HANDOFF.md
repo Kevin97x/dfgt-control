@@ -256,3 +256,22 @@ contracts and conservative defaults. Review input acquisition and
 x86/x64 game coverage before powered work. No hardware authorization
 carries forward. Hosted CI, physical validation, packaging, rollback
 and release gates remain open.
+
+## 10. Active performance and steering review (2026-12-17)
+
+Changes on bd259f4 integrate paced heartbeat wakeups, sequential IPC
+event reuse, reduced mixer work, allocation-free validation of custom
+sample buffers, lease-gated steering boundaries and bounded synchronous
+fallback. See PERFORMANCE.md and broker-failsafe-validation.md. The
+100 ms heartbeat, 350 ms lease, stop sequence and IPC layout remain.
+The additional boundary force cannot rearm from an idle connection.
+
+Active timing tails remain significant, particularly with delayed ACKs.
+Preserve transaction ordering. Test foreground/game behavior and the
+native input mapping on both architectures before considering a change
+to scheduling defaults. The idle scheduler is the first candidate for
+a controlled rollout after those gates. Keep fast start, report skipping
+and overlapped output isolated. Physical validation of direction, force
+and recovery requires a separate plan. No authorization carries over.
+Do not infer Alpha 3 readiness from local tests. CI, installer rollback
+and release qualification remain open.

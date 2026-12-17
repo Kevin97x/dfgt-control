@@ -230,3 +230,46 @@ activation and unload on each architecture. No device arguments, physical
 HID operations, installed runtime changes or registry tests. The command
 test does not exercise USB, real foreground switching or physical timing.
 See PERFORMANCE.md for the separate idle captures. CI pending.
+
+## Active scheduling, range and synchronous HID review (2026-12-17)
+
+Local review on bd259f4. See PERFORMANCE.md for toolchain, source blobs
+and measurements. Repeated the Release CMake, CTest and no-device COM
+commands from the provider session section. All 12 targets passed three
+times each on x64 and x86, with four successful DLL activation/unload
+checks. Hosted CI and packaging for these changes remain pending.
+
+- The provider checks a continuously changing ramp for heartbeat flooding,
+  continued lease traffic and silence after a confirmed stop. Tests also
+  exercise full custom-effect capacity, sample ownership, the invalid
+  final sample, oversize rejection and no-download validation.
+- The broker session test covers sequential request/response reuse
+  (128 exchanges in CTest). A pending read after a completed write must
+  cancel and drain cleanly. The existing completion-race tests still run.
+- Thirteen steering checks cover degree and axis bounds, both edges,
+  hysteresis, opposite-edge jumps, delayed restoration, saturation,
+  zero and latest base, stop clearing and 900-degree release. Broker
+  callbacks verify idle, leased, expired and stopped polling. Direction,
+  physical range, force and timing require separate validation.
+- Injected unsupported-function errors permit one synchronous alternate.
+  Ambiguous errors cannot silently replay the report. Range and profile
+  requests rejected before output remain separate from identical error
+  codes returned by a device after validation. The latter latch.
+  A device requiring a different fallback code may now refuse output.
+  Investigate that device before changing the error policy.
+
+After explicit owner confirmation of disconnected external motor power,
+clear travel, closed games and clients and no other broker, local process
+checks were clear. From build-x64/Release, `DfgtNativeModeProbe.exe --discover`
+reported one native 046D:C29A REV_1322 with zero output attempts. Started
+one `DfgtFfbBroker.exe --timing-no-force` (synchronous), verified ready,
+suppression and no control endpoint. Ran `DfgtFfbTimingProbe.exe` with
+`--scheduler-baseline` then `--scheduler-idle`, waiting for both summaries
+and ready between sessions. Both probes exited successfully, validated
+12 parameter sets, rejected both invalid cases and unloaded cleanly.
+Each sent two logical constants (one nonzero 500), four explicit stops
+and three heartbeats. No samples dropped. Real stop and range cleanup
+were allowed. The waiting lab broker was terminated by its process handle
+after the last ready event and exit was verified. The summaries identify
+synchronous transport but do not distinguish individual Windows APIs.
+There was no USB switch, powered output, game test or physical fault test.

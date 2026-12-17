@@ -473,3 +473,102 @@ HID throughput, torque, input latency or physical stop latency. Rebuilding
 conditions after an acknowledged zero can require up to three additional
 condition commands. Measure transient gaps under realistic workloads
 before considering production performance changes.
+
+## Active effects and broker dispatch, 2026-12-17
+
+Local Release review based on bd259f4. Windows 11 build 26300,
+MSVC 19.44.35230, Windows SDK 10.0.26100.0, CMake 4.4.4.
+Final provider blob e2974055c96b3a1302505bce5f6a9ae7b05e7ac9 and broker
+blob dfa95a57d33874812ec0fe9a017b1e65bf22ed44. Tests run from
+`ffb-driver/build-x64/Release` and repeated once from build-x86.
+
+### Provider and command dispatcher
+
+`DfgtProviderSchedulerTests.exe --active` uses the real provider, a
+private synchronous test pipe and broker ProcessMessage with an inert
+device. Fast start and idle wait are off. A 3 s ramp from 100 to 1600
+runs alongside spring, damper and friction for a 2 s observation window.
+A competing thread calls GetEffectStatus with a requested 5 ms sleep.
+The second case adds Sleep(1) before each constant reply. This requests
+a delay and cannot guarantee one millisecond. Bounded steady-clock samples
+capture arrival gaps and caller-visible status duration including lock
+wait. Process cycles include the caller, timer, heartbeat and test server.
+There is no physical I/O. Statistics include observer overhead.
+
+Three x64 runs per case. The baseline uses the original provider with
+the measurement harness. The paired change paces heartbeats and skips
+software evaluation of native conditions and muted samples. The final
+rerun also includes the capacity test before measurement. Percentiles
+below are medians of per-run percentiles in microseconds. Max is the
+worst single sample. Counts sum across runs.
+
+| Case | Gaps | p50 | p95 | p99 | Max | Status calls | Status p95 | Status p99 | Status max | Beats |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 709 | 6947 | 15614 | 18866 | 27714 | 691 | 53 | 60 | 93 | 712 |
+| Paced | 669 | 6962 | 15763 | 20915 | 29428 | 634 | 54 | 84 | 163 | 56 |
+| Final | 695 | 6952 | 15693 | 15833 | 22659 | 688 | 53 | 76 | 96 | 55 |
+| Baseline delayed | 347 | 14126 | 27796 | 28088 | 34771 | 537 | 13936 | 15843 | 20108 | 349 |
+| Paced delayed | 360 | 18003 | 27803 | 28205 | 35053 | 497 | 13982 | 15771 | 19860 | 55 |
+| Final delayed | 308 | 20844 | 27894 | 28117 | 35153 | 482 | 14003 | 15779 | 20833 | 55 |
+
+All observed gaps exceeded the requested 2 ms wait. That wait excludes
+render and response time. Gap distributions include Windows scheduling
+and sampling effects. Delayed responses still block state queries.
+The synchronous lock protects acknowledgement ordering. These runs
+show no consistent active jitter improvement. No timer resolution or
+priority changes were made.
+
+In the paired no-delay runs, aggregate process cycles fell from
+217924680 to 142690380 (34.5% fewer over similar windows with different
+sample counts). CPU time was 0–15.625 ms per window. Private bytes at
+the end of each window were 860160–868352 before and 856064–864256
+after. Final x64 snapshots across both loads varied from 819200 to
+1110016 bytes, CPU time 0–31.25 ms. These are neither peak usage nor
+evidence of a leak. The final x86 no-delay capture had 226 gaps, p50
+6958 us, p95 15466 us, p99 20891 us, max 20911 us and 18 beats.
+With delay, 120 gaps had p50 13993 us, p95 27813 us, p99 28075 us,
+max 28111 us and 18 beats.
+
+At unity profile gain 656 of 695 adjacent final x64 ramp pairs encoded
+identically. The test only compares predicted bytes. It does not measure
+writes avoided by a 20 ms refresh policy. Keep report suppression off
+until physical refresh semantics are verified.
+
+### Broker session and allocations
+
+`DfgtBrokerSessionFaultTests.exe --dispatch` drives RunClient with
+4096 alternating nonzero messages per run and exact response checks.
+It includes both ends of a private pipe with an inert device. Five
+x64 runs before and after event reuse gave median per-run p50/p95/p99
+round trips of 17.3/26.3/34.2 us and 14.8/19.9/27.5 us respectively.
+Worst samples were 185.4 and 86.8 us. Aggregate process cycles fell
+from 1340577680 to 1074566280. One session event replaces two event
+allocations per successful exchange. A later five-run repeat showed
+9.4/13.3/20.9 us with a 141.3 us maximum. The x86 repeat gave
+9.8/14.3/21.7 us and a 166.8 us maximum. Machine variability precludes
+a latency guarantee. No samples were dropped.
+
+The active test also validates 10000 maximum-length custom forces
+without download. Median x64 duration over three adjacent before/after
+runs fell from 20682 to 16656 us. The old path copied 16384 bytes per
+validation. Actual downloads still own and validate a snapshot, bounded
+to 16 effects with up to 4096 LONG samples each (256 KiB of sample data
+plus transient storage and container overhead).
+
+### Synchronous no-force check
+
+One approved x64 pair used a native 046D:C29A REV_1322 with motor power
+disconnected. See broker-failsafe-validation.md for procedure. Both
+sessions returned 11 messages including four explicit stops and three
+heartbeats with no dropped samples. Logical expiry includes polling.
+
+| Mode | Idle seconds | Process cycles | CPU ms | Observed expiry ms | Mean StopAll processing ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 5.003037 | 17418440 | 0 | 270.9200 | 17.2994 |
+| Idle wait | 5.003260 | 121220 | 0 | 257.1466 | 17.0139 |
+
+Idle wake suppression remains the strongest integration candidate.
+Keep it isolated pending active workload and game validation. Fast
+start still omits a pre-start stop under narrow assumptions. Overlapped
+HID still needs independent cancellation, device and force validation.
+No default promotion is justified by these measurements.

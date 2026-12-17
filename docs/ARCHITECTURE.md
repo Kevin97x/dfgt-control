@@ -84,6 +84,38 @@ a confirmed busy refusal. A HID failure still latches. A control detach
 revokes the current game session, including permission to send cached
 outputs. A new game session must open before force can resume.
 
+## Scheduling and steering limits
+
+The transport mutex covers each request, its acknowledgement and the
+lease state update. The heartbeat worker waits while inactive. Activation
+can wake it, then a stop-aware 100 ms wait separates beats even during
+continuous rendering. The broker still renews its 350 ms lease on
+successful active force messages. The session reuses one event for
+sequential pipe transfers. Each transfer resets its event and OVERLAPPED
+state after completion or a cancellation drain. Any transfer error ends
+the session. Production HID output remains synchronous.
+
+Only an open game with a live force lease can engage software boundary
+force. Idle polling still checks input. A stop clears both the boundary
+and the stored base, even if the configured degree setting remains.
+Before each potential boundary write the broker checks the deadline.
+An in-progress HID operation can still finish late.
+
+The native X domain is 0–16383 (see [input mapping](../INPUT-MAPPING.md)).
+An out-of-domain value faults the session. Below 900 degrees the left
+boundary engages at or below 256 and releases at or above 1024. The right
+boundary engages at or above 16127 and releases at or below 15359.
+Only transitions emit a boundary report. Base changes during a boundary
+update the cached mix, restored on release. A direct jump to the opposite
+edge stops slot one first and awaits another valid sample. The sign
+convention is unchanged. At 900 degrees no software boundary is applied.
+
+The synchronous HID path permits a secondary WriteFile call only on
+explicit unsupported-function errors. Other failures propagate to the
+fault latch and cleanup, including ERROR_INVALID_PARAMETER after
+successful profile or range validation. Stop cleanup attempts every
+report and preserves the first error.
+
 ## Persistent data
 
 `%LOCALAPPDATA%\DfgtControl\profiles.json` uses schema version 1. It contains at
