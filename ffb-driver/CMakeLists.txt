@@ -239,8 +239,10 @@ target_compile_features(DfgtDirectInputInventory PRIVATE cxx_std_20)
 target_compile_definitions(DfgtDirectInputInventory PRIVATE UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(DfgtDirectInputInventory PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtDirectInputInventory PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
-target_link_libraries(DfgtDirectInputInventory PRIVATE dinput8 dxguid)
+target_link_libraries(DfgtDirectInputInventory PRIVATE dinput8 dxguid user32)
 set_target_properties(DfgtDirectInputInventory PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+add_test(NAME directinput-input-qualification-policy COMMAND DfgtDirectInputInventory --self-test)
 
 # Unregistered, unpackaged provider variant: fixed isolated timing pipe.
 add_library(DfgtDirectInputFfbTimingLab SHARED src/DfgtDirectInputFfb.cpp src/DfgtDirectInputFfbTimingLab.def)

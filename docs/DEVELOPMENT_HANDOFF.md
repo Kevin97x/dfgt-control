@@ -321,3 +321,19 @@ anything further. If not materially useful, stop this experiment and
 prioritize input mapping, OEM compatibility and controlled integration
 of the already validated changes. No local worktree, motor or installer
 access in this browser session; CI pending.
+
+## 13. Close cadence experiment; qualify game-facing input
+
+Hosted #119 passed all 13 tests per architecture and disposable
+installation. Relative/deadline captures showed no convincing jitter
+benefit, with more cycles in deadline mode; see PERFORMANCE.md.
+Keep the experiment isolated and do not spend routine CI time on its
+benchmarks. Extend existing DirectInput inventory with an explicit
+nonexclusive input capture and hardware-free qualification checks.
+Current installed registration only; no install, effect creation,
+physical capture or game test in browser session. Next: review CI,
+check the local worktree, obtain current motor-off approval and run
+the input qualification on both architectures. Any missed manual
+control is incomplete evidence, not automatically a defect. Plan
+production integration and OEM/game comparison with rollback and
+separate physical gates.

@@ -646,3 +646,20 @@ integration regression configuration cover the new option. Keep the
 production scheduler unchanged unless evidence justifies a rollout;
 if no clear benefit, do not pursue this scheduling experiment further.
 CI pending.
+
+### Result: close the deadline scheduling experiment
+
+Hosted #119 (50056802948) passed all 13 CTest targets per architecture
+and disposable installation lifecycle. Two captures per mode, mean
+of per-run p95 values, not pooled percentiles:
+
+| Inert workload | Relative p95 gap (ms) | Deadline p95 gap (ms) | Relative mean cycles (million) | Deadline mean cycles (million) |
+| --- | ---: | ---: | ---: | ---: |
+| No injected delay | 16.1255 | 16.0770 | 13.921965 | 14.682328 |
+| Sleep(1) before ACK | 31.6255 | 31.5670 | 9.935415 | 10.821563 |
+
+No material jitter reduction; cycle counts increased. Shared runner
+timing is indicative only. Do not promote this scheduler. Retain the
+test-only mode for reproducibility but remove repeated automatic
+performance runs from ordinary builds. Further work prioritizes
+compatibility and product integration over speculative scheduling.

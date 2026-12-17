@@ -80,3 +80,15 @@ installer.
 - `post-migration-input-summary.json`: inbox-HID/WinMM independent pedal
   mapping after removal of the Logitech filters.
 - Decoder implementation: `sdk-helper/DfgtHidInput.cs`.
+
+## Current DirectInput qualification
+
+The post-migration WinMM mapping above is historical hardware evidence.
+For the current installed runtime, use the x64 and x86
+`DfgtDirectInputInventory --inspect` inventory and the explicitly
+approved `--sample-input` capture described in
+[verification tests](docs/VERIFICATION_TESTS.md). The latter checks
+independent X/Y/Z motion and all button/POV coverage against actual
+DirectInput ranges, without creating effects. It is not a test of the
+uninstalled review DLL. Do not infer native report byte offsets from
+the pre-migration filtered report. Physical checks remain pending.
