@@ -16,6 +16,8 @@ struct FakeDevice {
     unsigned rangeCalls{};
     unsigned openCalls{};
     unsigned pollCalls{};
+    unsigned idlePollCalls{};
+    HRESULT pollResult{S_OK};
     unsigned profileCalls{};
     unsigned closeCalls{};
     HRESULT constantResult{S_OK};
@@ -24,7 +26,11 @@ struct FakeDevice {
 
     bool IsOpen() const noexcept { return open; }
     HRESULT Open(const wchar_t*) noexcept { ++openCalls; open = true; return S_OK; }
-    HRESULT PollRangeLock() noexcept { ++pollCalls; return S_OK; }
+    HRESULT PollRangeLock(bool allowRangeForce = true) noexcept {
+        ++pollCalls;
+        if (!allowRangeForce) ++idlePollCalls;
+        return pollResult;
+    }
     HRESULT ApplyProfile(const dfgt::ipc::control::Profile&) noexcept {
         ++profileCalls;
         return S_OK;
@@ -348,6 +354,49 @@ bool RunReconnect(bool failFirst) {
         && state.device.openCalls == opens
         && state.device.stopCalls == 2 && state.device.rangeCalls == 2;
 }
+bool RunIdleHealth() {
+    using Control = dfgt::ipc::control::Command;
+    using DeviceState = dfgt::ipc::control::DeviceState;
+    FakeState state;
+    dfgt::ipc::control::Request request{};
+    request.command = Control::GetStatus;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        state.device.pollCalls != 0 ||
+        SnapshotStatus(state).state != DeviceState::Disconnected) return false;
+
+    state.device.open = true;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        state.device.idlePollCalls != 1 ||
+        SnapshotStatus(state).state != DeviceState::Ready) return false;
+
+    // Active games are maintained by the FFB loop, not a second control poll.
+    state.ffbClientConnected = true;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        state.device.pollCalls != 1) return false;
+    state.ffbClientConnected = false;
+
+    // A stale HANDLE remains open even though the input operation failed.
+    const HRESULT removed = HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
+    state.device.pollResult = removed;
+    state.device.stops[0] = E_ACCESSDENIED;
+    if (ProcessControlRequest(request, state) != S_OK ||
+        state.device.idlePollCalls != 2 || state.device.pollCalls != 2 ||
+        state.device.stopCalls != 1 || state.failSafeCount != 1 ||
+        state.faultLatch != removed) return false;
+    const auto status = SnapshotStatus(state);
+    if (status.state != DeviceState::Faulted || status.lastResult != removed)
+        return false;
+
+    // No repeated I/O, automatic reattach or profile output after failure.
+    if (ProcessControlRequest(request, state) != S_OK ||
+        state.device.pollCalls != 2 || state.device.stopCalls != 1) return false;
+    request.command = Control::AttachDevice;
+    if (ProcessControlRequest(request, state) != removed) return false;
+    request.command = Control::ApplyProfile;
+    return ProcessControlRequest(request, state) == removed &&
+        state.device.openCalls == 0 && state.device.profileCalls == 0 &&
+        state.device.constantCalls == 0 && state.device.rangeCalls == 0;
+}
 }
 
 int main() {
@@ -365,6 +414,10 @@ int main() {
         std::cerr << "Broker reconnect scenario failed\n";
         return 3;
     }
-    std::cout << "Eleven session, two fault latch and two reconnect scenarios passed\n";
+    if (!RunIdleHealth()) {
+        std::cerr << "Idle device health scenario failed\n";
+        return 4;
+    }
+    std::cout << "Eleven session, two fault latch, two reconnect and idle health scenarios passed\n";
     return 0;
 }

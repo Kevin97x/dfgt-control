@@ -155,8 +155,10 @@ public:
         return S_OK;
     }
 
-    HRESULT PollRangeLock() noexcept {
-        if (readHandle_ == INVALID_HANDLE_VALUE || !readPending_) return S_OK;
+    HRESULT PollRangeLock(bool allowRangeForce = true) noexcept {
+        if (!IsOpen()) return S_OK;
+        if (readHandle_ == INVALID_HANDLE_VALUE || !readPending_)
+            return HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED);
         DWORD bytesRead = 0;
         if (!GetOverlappedResult(
                 readHandle_,
@@ -194,7 +196,7 @@ public:
                     result = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
                     break;
                 }
-                if (noForceOutput_ || rangeDegrees_ >= 900) continue;
+                if (!allowRangeForce || noForceOutput_ || rangeDegrees_ >= 900) continue;
                 auto nextState = rangeLockState_;
                 if (rangeLockState_ == 0) {
                     if (x <= kRangeLockEngageLow) nextState = -1;
@@ -1043,7 +1045,22 @@ HRESULT ProcessControlRequest(
         return state.faultLatch;
     switch (request.command) {
     case Command::Ping:
+        break;
     case Command::GetStatus:
+        // An open HANDLE can outlive USB removal. While no game owns the
+        // device, drain/check input on the existing control poll, without
+        // generating range-lock force. The FFB loop owns active maintenance.
+        if (SUCCEEDED(state.faultLatch) && state.device.IsOpen() &&
+            !state.ffbClientConnected) {
+            const auto health = state.device.PollRangeLock(false);
+            if (FAILED(health)) {
+                LatchFailureLocked(state, health);
+                LatchFailureLocked(state, state.device.StopAll());
+                ++state.failSafeCount;
+                // The status query itself succeeded; SnapshotStatus exposes
+                // the sticky fault. Never re-open a stale handle automatically.
+            }
+        }
         break;
     case Command::AttachDevice:
         if (request.devicePath[

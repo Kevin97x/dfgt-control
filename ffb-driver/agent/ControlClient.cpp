@@ -1,4 +1,5 @@
 #include "ControlClient.h"
+#include "../shared/HidIoSafety.h"
 
 namespace dfgt::agent {
 
@@ -106,26 +107,22 @@ HRESULT ControlClient::Exchange(
     }
     request.sequence = ++sequence_;
     DWORD written = 0;
-    if (!WriteFile(
-            pipe_,
-            &request,
-            sizeof(request),
-            &written,
-            nullptr) ||
-        written != sizeof(request)) {
-        const auto result = HRESULT_FROM_WIN32(GetLastError());
+    const BOOL wrote = WriteFile(
+        pipe_, &request, static_cast<DWORD>(sizeof(request)), &written, nullptr);
+    const DWORD writeError = wrote ? ERROR_SUCCESS : GetLastError();
+    const auto writeResult = dfgt::safety::ExactWriteResult(
+        wrote, written, static_cast<DWORD>(sizeof(request)), writeError);
+    if (FAILED(writeResult)) {
         Close();
-        return result;
+        return writeResult;
     }
     DWORD read = 0;
-    if (!ReadFile(
-            pipe_,
-            &response,
-            sizeof(response),
-            &read,
-            nullptr) ||
-        read != sizeof(response)) {
-        const auto result = HRESULT_FROM_WIN32(GetLastError());
+    const BOOL received = ReadFile(
+        pipe_, &response, static_cast<DWORD>(sizeof(response)), &read, nullptr);
+    const DWORD readError = received ? ERROR_SUCCESS : GetLastError();
+    if (!received || read != sizeof(response)) {
+        const auto result = HRESULT_FROM_WIN32(received ? ERROR_INVALID_DATA :
+            (readError ? readError : ERROR_GEN_FAILURE));
         Close();
         return result;
     }
