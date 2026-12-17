@@ -117,3 +117,16 @@ timing mode; reuse the NODOWNLOAD validation helper in both probes.
 No stop-report reductions, default transport changes or physical
 force tests. Fake session verifies separate stop and force timing
 counts; CI and physical A/B validation pending.
+
+## Overlapped transport result and lab-only fast start
+
+Local 704f05f synchronous and overlapped x64 runs both passed; exact
+results in PERFORMANCE.md. StopAll mean 17.9448 versus 11.9491 ms,
+all 69 stop commands retained, all 12 effect parameter checks and
+both invalid rejections passed. Initial duplicate broker launch was
+confirmed by user and corrected. Readiness now follows pipe creation.
+Add lab-only single-use fast-start gate after a successful idle
+StopEffect, narrowly scoped to the benchmark constant effect; all
+explicit stops and cleanup unchanged. Policy regression checks and
+physical no-force A/B comparison required; normal provider, broker
+force transport and effect scheduling unchanged. CI pending.

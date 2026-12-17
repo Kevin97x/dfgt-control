@@ -57,10 +57,15 @@ void Print(const char* name, const dfgt::timing::Summary& stats, double scale) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2 || std::wstring_view(argv[1]) != L"--run") {
-        std::cerr << "usage: DfgtFfbTimingProbe --run (external motor power disconnected)\n";
+    const std::wstring_view option = argc == 2 ? argv[1] : L"";
+    const bool fastStart = option == L"--run-fast-start";
+    if (argc != 2 || (!fastStart && option != L"--run")) {
+        std::cerr << "usage: DfgtFfbTimingProbe --run|--run-fast-start (external motor power disconnected)\n";
         return 2;
     }
+    // Process-local opt-in, explicitly disabled in baseline even if inherited.
+    if (!SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", fastStart ? L"1" : L"0"))
+        return Fail("lab mode selection", HRESULT_FROM_WIN32(GetLastError()));
     using namespace dfgt::native_mode;
     std::vector<Candidate> wheels;
     ReferenceProfile profile{};
@@ -145,7 +150,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto scale = 1000.0 / static_cast<double>(frequency.QuadPart);
     std::cout << std::fixed << std::setprecision(6)
         << "{\"measurement\":\"isolated-provider-broker-no-force\",\"processBits\":"
-        << sizeof(void*) * 8 << ",\"warmup\":" << kWarmup;
+        << sizeof(void*) * 8 << ",\"warmup\":" << kWarmup
+        << ",\"fastStartRequested\":" << (fastStart ? "true" : "false");
     Print("startEffectCall", startStats, scale);
     Print("stopEffectCall", stopStats, scale);
     std::cout << ",\"validatedEffects\":" << validation.accepted

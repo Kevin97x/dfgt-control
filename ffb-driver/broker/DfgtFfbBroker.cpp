@@ -1317,9 +1317,6 @@ int wmain(int argc, wchar_t** argv) {
         std::wcout << L"{\"event\":\"lab-output-transport\",\"transport\":"
                       L"\"overlapped-writefile\",\"cancelAfterMs\":"
                    << kLabOutputTimeoutMs << L",\"noForce\":true}\n" << std::flush;
-    if (timingLab)
-        std::wcout << L"{\"event\":\"timing-lab-ready\",\"forceWritesSuppressed\":true,"
-                      L"\"controlEndpoint\":false}\n" << std::flush;
     std::jthread controlThread;
     if (!watchdogTest && !timingLab) {
         controlThread = std::jthread(
@@ -1344,6 +1341,9 @@ int wmain(int argc, wchar_t** argv) {
             return 11;
         }
 
+        if (timingLab)
+            std::wcout << L"{\"event\":\"timing-lab-ready\",\"forceWritesSuppressed\":true,"
+                          L"\"controlEndpoint\":false}\n" << std::flush;
         dfgt::pipe::Operation connection;
         const auto connectResult = connection.Connect(pipe);
         if (diagnostics) {

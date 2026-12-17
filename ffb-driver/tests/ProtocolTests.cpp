@@ -4,6 +4,7 @@
 
 #include "../shared/DfgtReports.h"
 #include "../shared/DfgtNativeMode.h"
+#include "../shared/FastStartGate.h"
 
 namespace {
 
@@ -175,7 +176,24 @@ int main() {
     ready.usage = 2;
     require(DecideDiscovery(1, &ready) == DiscoveryDecision::Unsupported, "discovery-non-wheel-usage");
 
+    dfgt::timing::FastStartGate disabled(false);
+    disabled.RecordStop(true, true);
+    require(!disabled.Consume(true), "fast-start-disabled");
+    dfgt::timing::FastStartGate fast(true);
+    require(!fast.Consume(true), "fast-start-no-ack");
+    fast.RecordStop(false, true);
+    require(!fast.Consume(true), "fast-start-failed-stop");
+    fast.RecordStop(true, false);
+    require(!fast.Consume(true), "fast-start-not-idle");
+    fast.RecordStop(true, true);
+    require(!fast.Consume(false) && !fast.Consume(true), "fast-start-ineligible-consumes");
+    fast.RecordStop(true, true);
+    fast.Invalidate();
+    require(!fast.Consume(true), "fast-start-invalidated");
+    fast.RecordStop(true, true);
+    require(fast.Consume(true) && !fast.Consume(true), "fast-start-one-use");
+
     std::cout << "{\"protocolVectors\":19,\"nativeModeIdentityChecks\":15,"
-                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"passed\":true}\n";
+                 "\"referenceProfileChecks\":15,\"discoveryChecks\":9,\"fastStartChecks\":7,\"passed\":true}\n";
     return 0;
 }

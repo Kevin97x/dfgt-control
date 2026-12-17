@@ -324,3 +324,47 @@ sets and two invalid inputs before measured calls, reusing the smoke
 test helper. This validates parsing, not effect fidelity or physical
 output. CI and physical A/B validation pending. Keep external motor
 power disconnected and stop any other wheel broker before either run.
+
+## Reference PC A/B results and single-effect fast-start experiment
+
+CI #113 (50035255088) passed all 11 CTest targets on both architectures.
+Local 704f05f x64 runs at native 046D:C29A REV_1322:
+
+| Metric (ms) | Synchronous | Overlapped WriteFile |
+|---|---:|---:|
+| StartEffect mean | 18.029330 | 12.032980 |
+| StartEffect p95 | 18.046100 | 12.058200 |
+| StopEffect mean | 17.970627 | 11.966620 |
+| StopEffect p95 | 17.984200 | 11.981200 |
+| StopAll processing mean | 17.9448 | 11.9491 |
+| StopAll throughAck mean | 17.9564 | 11.9595 |
+
+Both runs: 30/30 samples per COM call, 33 logical nonzero constants,
+69 full StopAll commands, zero dropped samples, 12 accepted NODOWNLOAD
+effect parameter sets, two invalid cases rejected, unload successful.
+The roughly 33% reduction is measured in this isolated no-force setup
+with real stop reports, not a production or physical torque measurement.
+The initial B attempt failed with pipe busy (231) due to user-confirmed
+duplicate broker launch; the successful rerun is recorded above.
+Move timing-lab readiness output after successful pipe creation.
+
+The next opt-in `DfgtFfbTimingProbe --run-fast-start` uses a deliberately
+narrow lab-only optimization. A single stopped, finite constant effect
+matching the benchmark (magnitude 500, gain 10000, positive direction,
+no envelope/delay, duration 250 ms, one iteration) may omit the
+pre-start full stop only after an acknowledged idle StopEffect. This
+permission is consumed once and invalidated by intervening mutations.
+All actual StopEffect calls, explicit StopAll, close and failure cleanup
+retain their original full stop behavior; failure of a fast start
+attempts stop cleanup without replaying the force command. Baseline
+`--run` explicitly disables the opt-in. The installed DLL is compiled
+without this branch, and the isolated broker still suppresses nonzero
+force output. No change to production behavior or timer scheduling.
+Hardware-free policy checks cover failure, disabled mode, non-idle,
+ineligible consumption, invalidation and one-shot use. Expected
+lab result for unchanged workload: 33 constants and 37 StopAll
+commands (first start unoptimized; 32 later redundant pre-start
+stops omitted), to be confirmed from broker logs. Neither a successful
+host stop nor this simulation proves physical motor state. No
+production promotion without independent effect-state, range-lock,
+session failure, timing and powered validation. CI pending.

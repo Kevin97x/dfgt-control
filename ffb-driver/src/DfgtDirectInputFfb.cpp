@@ -17,6 +17,9 @@
 #include <vector>
 
 #include "../shared/BrokerProtocol.h"
+#ifdef DFGT_TIMING_LAB
+#include "../shared/FastStartGate.h"
+#endif
 
 // {806A045D-E7E8-491E-A607-31495A7BF4A3}
 static constexpr GUID CLSID_DfgtDirectInputFfb{
@@ -29,6 +32,11 @@ std::atomic<long> g_locks{0};
 
 #ifdef DFGT_TIMING_LAB
 constexpr auto& kBrokerPipe = dfgt::ipc::TimingTestPipeName;
+bool LabFastStartEnabled() noexcept {
+    wchar_t value[2]{};
+    return GetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", value, 2) == 1 &&
+        value[0] == L'1';
+}
 #else
 constexpr auto& kBrokerPipe = dfgt::ipc::PipeName;
 #endif
@@ -368,6 +376,9 @@ public:
             static_cast<unsigned long>(begin),
             static_cast<unsigned long>(externalId));
         std::scoped_lock lock(stateMutex_);
+#ifdef DFGT_TIMING_LAB
+        fastStart_.Invalidate();
+#endif
         if (begin == 0) {
             transport_.StopAll();
             lastRendered_ = 0;
@@ -410,6 +421,9 @@ public:
             static_cast<unsigned long>(gain));
         if (!Matches(externalId) || gain > 10000) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+#ifdef DFGT_TIMING_LAB
+        fastStart_.Invalidate();
+#endif
         globalGain_ = gain;
         return RenderEverythingLocked(std::chrono::steady_clock::now());
     }
@@ -421,6 +435,9 @@ public:
             static_cast<unsigned long>(command));
         if (!Matches(externalId)) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+#ifdef DFGT_TIMING_LAB
+        fastStart_.Invalidate();
+#endif
         switch (command) {
         case DISFFC_RESET:
             effects_.clear();
@@ -495,6 +512,9 @@ public:
         if ((flags & DIEP_NODOWNLOAD) != 0) return S_OK;
 
         std::scoped_lock lock(stateMutex_);
+#ifdef DFGT_TIMING_LAB
+        fastStart_.Invalidate();
+#endif
         if (*handle == kInvalidEffectHandle) {
             if (effects_.size() >= kMaximumEffects) return DIERR_DEVICEFULL;
             while (nextHandle_ == kInvalidEffectHandle ||
@@ -530,6 +550,9 @@ public:
         std::scoped_lock lock(stateMutex_);
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
+#ifdef DFGT_TIMING_LAB
+        fastStart_.Invalidate();
+#endif
         const bool wasPlaying = found->second.playing;
         effects_.erase(found);
         return wasPlaying
@@ -553,9 +576,37 @@ public:
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
         if (iterations == 0) return E_INVALIDARG;
+#ifdef DFGT_TIMING_LAB
+        // Intentionally narrow: only the isolated benchmark's single finite
+        // constant effect can consume a preceding acknowledged idle stop.
+        // Never enabled in the installed provider.
+        const auto& candidate = found->second;
+        const bool eligible = effects_.size() == 1 && !candidate.playing &&
+            !paused_ && actuatorsEnabled_ && lastRendered_ == 0 &&
+            lastPeriodicRendered_ == 0 && globalGain_ == 10000 &&
+            candidate.kind == EffectKind::Constant && candidate.magnitude == 500 &&
+            candidate.gain == 10000 && candidate.direction == 1 &&
+            !candidate.hasEnvelope && candidate.startDelayUs == 0 &&
+            candidate.durationUs == 250000 && iterations == 1 && mode == 0;
+        const bool fast = fastStart_.Consume(eligible);
+#endif
         found->second.playing = true;
         ArmDeadline(found->second, iterations);
         timerWake_.notify_all();
+#ifdef DFGT_TIMING_LAB
+        if (fast) {
+            const auto result = RenderAllLocked(std::chrono::steady_clock::now());
+            if (FAILED(result)) {
+                found->second.playing = false;
+                found->second.hasDeadline = false;
+                // Stop cleanup only; never retry the uncertain force command.
+                transport_.StopAll();
+                lastRendered_ = 0;
+                lastPeriodicRendered_ = 0;
+            }
+            return result;
+        }
+#endif
         return RenderEverythingLocked(std::chrono::steady_clock::now());
     }
 
@@ -568,10 +619,18 @@ public:
         std::scoped_lock lock(stateMutex_);
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
+#ifdef DFGT_TIMING_LAB
+        fastStart_.Invalidate();
+#endif
         found->second.playing = false;
         found->second.hasDeadline = false;
         found->second.conditionStarted = false;
-        return RenderEverythingLocked(std::chrono::steady_clock::now());
+        const auto result = RenderEverythingLocked(std::chrono::steady_clock::now());
+#ifdef DFGT_TIMING_LAB
+        fastStart_.RecordStop(result == S_OK, effects_.size() == 1 &&
+            lastRendered_ == 0 && lastPeriodicRendered_ == 0);
+#endif
+        return result;
     }
 
     HRESULT STDMETHODCALLTYPE GetEffectStatus(
@@ -1004,6 +1063,9 @@ private:
     bool paused_{};
     std::int32_t lastRendered_{};
     std::int32_t lastPeriodicRendered_{};
+#ifdef DFGT_TIMING_LAB
+    dfgt::timing::FastStartGate fastStart_{LabFastStartEnabled()};
+#endif
     std::condition_variable timerWake_;
     std::jthread timer_;
 };
