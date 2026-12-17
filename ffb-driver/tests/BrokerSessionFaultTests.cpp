@@ -29,7 +29,7 @@ struct FakeDevice {
         ++profileCalls;
         return S_OK;
     }
-    void Close() noexcept { ++closeCalls; open = false; }
+    HRESULT Close() noexcept { ++closeCalls; open = false; return S_OK; }
     dfgt::ipc::control::Status Status() const noexcept {
         dfgt::ipc::control::Status status{};
         status.connected = open ? 1u : 0u;
