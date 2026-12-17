@@ -124,7 +124,7 @@ struct Endpoint : InertDevice {
                 Check(bytes == sizeof(m) && m.sequence == ++sequence, "message sequence");
                 Response reply{};
                 reply.sequence = m.sequence;
-                reply.result = ProcessMessage(m, state, opened, false);
+                reply.result = ProcessMessage(m, state, opened, false, GetTickCount64() + kReadTimeoutMs);
                 leased = state.forceActive;
                 // Inject a failed acknowledgement after dispatch, when the
                 // provider cannot assume that the write had no effect.

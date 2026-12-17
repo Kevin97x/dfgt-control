@@ -273,3 +273,13 @@ were allowed. The waiting lab broker was terminated by its process handle
 after the last ready event and exit was verified. The summaries identify
 synchronous transport but do not distinguish individual Windows APIs.
 There was no USB switch, powered output, game test or physical fault test.
+
+### Pre-push review of 19a8c3e..53d0f5f
+
+Recheck the active lease under the device mutex before dispatch. An expired
+request must not renew the lease or submit force after waiting for the lock.
+Stop and close remain available. Broker session tests cover expired traffic
+and stop. The explicit Win32 release target list now builds the scheduler
+test as well. A clean Win32 build with that list passed all 12 CTests.
+Release x64 and Win32 each passed all 12 CTests and both local COM smoke
+checks (no pulse). No additional hardware or installation was used.

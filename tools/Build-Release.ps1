@@ -62,6 +62,7 @@ Invoke-Checked cmake @(
     'DfgtConstantReportCacheTests',
     'DfgtStopSequenceTests',
     'DfgtBrokerSessionFaultTests',
+    'DfgtProviderSchedulerTests',
     'DfgtBrokerSafetyGateTests',
     'DfgtDurableSafetyRecordTests',
     'DfgtOverlappedHidOutputTests',

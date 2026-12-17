@@ -274,9 +274,9 @@ bool RunLatchChecks(bool emergency) {
     FakeState state;
     bool opened = false;
     auto& active = state.forceActive;
-    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false) != S_OK
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false, GetTickCount64() + kReadTimeoutMs) != S_OK
         || !opened) return false;
-    if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, false)
+    if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, false, GetTickCount64() + kReadTimeoutMs)
         != S_OK || !active) return false;
 
     using Control = dfgt::ipc::control::Command;
@@ -288,7 +288,7 @@ bool RunLatchChecks(bool emergency) {
         expected = HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
     } else {
         state.device.constantResult = E_FAIL;
-        if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, false)
+        if (ProcessMessage(MakeMessage(Command::Constant, 500), state, opened, false, GetTickCount64() + kReadTimeoutMs)
             != expected) return false;
     }
     if (state.faultLatch != expected) return false;
@@ -310,7 +310,7 @@ bool RunLatchChecks(bool emergency) {
     for (const auto command : {Command::Open, Command::Constant, Command::Spring,
                                Command::Damper, Command::Friction, Command::SetRange,
                                Command::Heartbeat}) {
-        if (ProcessMessage(MakeMessage(command, 500), state, opened, false)
+        if (ProcessMessage(MakeMessage(command, 500), state, opened, false, GetTickCount64() + kReadTimeoutMs)
             != expected || opened || active) return false;
     }
     for (const auto command : {Control::AttachDevice, Control::ApplyProfile,
@@ -322,7 +322,7 @@ bool RunLatchChecks(bool emergency) {
         request.command = command;
         if (ProcessControlRequest(request, state) != S_OK) return false;
     }
-    if (ProcessMessage(MakeMessage(Command::StopAll), state, opened, false) != S_OK)
+    if (ProcessMessage(MakeMessage(Command::StopAll), state, opened, false, GetTickCount64() + kReadTimeoutMs) != S_OK)
         return false;
     const auto status = SnapshotStatus(state);
     return status.state == dfgt::ipc::control::DeviceState::Faulted
@@ -444,7 +444,7 @@ bool RunNativeAndPark() {
     if (ProcessControlRequest(request, state) != S_OK ||
         !state.parked || state.device.open || state.device.closeCalls != 1) return false;
     bool opened = false;
-    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false)
+    if (ProcessMessage(MakeMessage(Command::Open), state, opened, false, GetTickCount64() + kReadTimeoutMs)
         != HRESULT_FROM_WIN32(ERROR_NOT_READY) || opened || state.forceActive ||
         state.device.openCalls) return false;
     request.command = Control::ApplyProfile;
@@ -479,7 +479,7 @@ bool RunSlotTransitions() {
     FakeState state;
     bool opened{};
     const auto send = [&](Command command, LONG value = 0) {
-        return ProcessMessage(MakeMessage(command, value), state, opened, false);
+        return ProcessMessage(MakeMessage(command, value), state, opened, false, GetTickCount64() + kReadTimeoutMs);
     };
     const auto busy = HRESULT_FROM_WIN32(ERROR_BUSY);
     if (send(Command::Open) != S_OK) return false;
@@ -500,22 +500,29 @@ bool RunSlotTransitions() {
             CheckClientSafety(state, state.forceActive, GetTickCount64()) != ERROR_TIMEOUT)
             return false;
     }
-    if (state.device.pollCalls != 7 || state.device.idlePollCalls != 4 ||
+    // Model expiry between a successful read and acquiring the device lock.
+    for (auto late : {Command::Constant, Command::Spring, Command::Damper,
+                      Command::Friction, Command::Heartbeat, Command::SetRange}) {
+        if (ProcessMessage(MakeMessage(late, 500), state, opened, false, GetTickCount64()) !=
+            HRESULT_FROM_WIN32(ERROR_TIMEOUT) || !state.forceActive) return false;
+    }
+    if (state.device.constantCalls != 3 || state.device.rangeCalls != 0 ||
+        state.device.pollCalls != 7 || state.device.idlePollCalls != 4 ||
         state.device.conditions != 6 || state.device.stopCalls != 3 ||
-        send(Command::StopAll) != S_OK || state.forceActive ||
+        ProcessMessage(MakeMessage(Command::StopAll), state, opened, false, 0) != S_OK || state.forceActive ||
         CheckClientSafety(state, false, 0) != ERROR_SUCCESS || state.device.idlePollCalls != 5 ||
         ProcessControlRequest(request, state) != S_OK || state.device.profileCalls != 1)
         return false;
 
     FakeState other;
     opened = false;
-    if (ProcessMessage(MakeMessage(Command::Open), other, opened, false) != S_OK ||
-        ProcessMessage(MakeMessage(Command::Spring), other, opened, false) != S_OK)
+    if (ProcessMessage(MakeMessage(Command::Open), other, opened, false, GetTickCount64() + kReadTimeoutMs) != S_OK ||
+        ProcessMessage(MakeMessage(Command::Spring), other, opened, false, GetTickCount64() + kReadTimeoutMs) != S_OK)
         return false;
     request.command = Control::DetachDevice;
     if (ProcessControlRequest(request, other) != S_OK || !other.sessionRevoked ||
         CheckClientSafety(other, true, GetTickCount64() + 1000) != ERROR_OPERATION_ABORTED ||
-        ProcessMessage(MakeMessage(Command::Damper), other, opened, false) !=
+        ProcessMessage(MakeMessage(Command::Damper), other, opened, false, GetTickCount64() + kReadTimeoutMs) !=
             HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) || other.device.conditions != 1)
         return false;
     CleanupSessionLocked(other);
@@ -538,9 +545,9 @@ bool RunSlotTransitions() {
     FakeState rangeError;
     rangeError.device.open = true;
     rangeError.device.ranges[0] = E_INVALIDARG;
-    if (ProcessMessage(MakeMessage(Command::SetRange, 901), rangeError, opened, false) !=
+    if (ProcessMessage(MakeMessage(Command::SetRange, 901), rangeError, opened, false, GetTickCount64() + kReadTimeoutMs) !=
             E_INVALIDARG || rangeError.device.rangeCalls || rangeError.faultLatch != S_OK ||
-        ProcessMessage(MakeMessage(Command::SetRange, 540), rangeError, opened, false) !=
+        ProcessMessage(MakeMessage(Command::SetRange, 540), rangeError, opened, false, GetTickCount64() + kReadTimeoutMs) !=
             E_INVALIDARG || rangeError.faultLatch != E_INVALIDARG || !rangeError.forceActive)
         return false;
 

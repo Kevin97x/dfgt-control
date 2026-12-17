@@ -559,7 +559,8 @@ HRESULT ProcessMessage(
     const dfgt::ipc::Message& message,
     State& state,
     bool& opened,
-    bool suppressForceWrites) {
+    bool suppressForceWrites,
+    ULONGLONG leaseDeadline) {
     using dfgt::ipc::Command;
     if (message.magic != dfgt::ipc::Magic ||
         message.version != dfgt::ipc::Version ||
@@ -575,7 +576,11 @@ HRESULT ProcessMessage(
         return state.faultLatch;
     if (state.sessionRevoked && message.command != Command::StopAll &&
         message.command != Command::Close) return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+    // The control thread can hold the device lock past the read check.
+    // Reject late output before dispatch. Cleanup remains unconditional.
     auto& forceActive = state.forceActive;
+    if (forceActive && message.command != Command::StopAll && message.command != Command::Close &&
+        GetTickCount64() >= leaseDeadline) return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
     switch (message.command) {
     case Command::Open: {
         // A second Open must not clear an already active force lease.
@@ -909,7 +914,7 @@ int RunClient(
              message.auxiliary == 0 &&
              (message.value == 0 || message.value == 500));
         const auto result = allowed
-            ? ProcessMessage(message, state, opened, suppressForceWrites)
+            ? ProcessMessage(message, state, opened, suppressForceWrites, leaseDeadline)
             : E_INVALIDARG;
         const auto commandEndTick = diagnostics ? GetTickCount64() : 0;
         const auto processed = capture ? SessionTiming::Now() : -1;
