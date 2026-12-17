@@ -186,3 +186,11 @@ target_compile_options(DfgtWatchdogProbe PRIVATE /W4 /WX /permissive- /guard:cf)
 target_link_options(DfgtWatchdogProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 set_target_properties(DfgtWatchdogProbe PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Deterministic stop-report failure injection, with no HID access.
+add_executable(DfgtStopSequenceTests tests/StopSequenceTests.cpp)
+target_compile_features(DfgtStopSequenceTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtStopSequenceTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtStopSequenceTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtStopSequenceTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+add_test(NAME stop-sequence-fault-injection COMMAND DfgtStopSequenceTests)
