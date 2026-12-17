@@ -88,6 +88,52 @@ Message MakeMessage(Command command, std::int32_t value = 0) {
     return m;
 }
 
+bool ExchangeSession(FakeState& state, std::vector<Message> messages,
+                     const std::vector<HRESULT>& expected,
+                     std::size_t unread, unsigned sessionId) {
+    const auto name = std::wstring(L"\\\\.\\pipe\\DfgtSessionTest.") +
+        std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(sessionId);
+    TestHandle server(CreateNamedPipeW(name.c_str(),
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 16384, 16384, 0, nullptr));
+    if (!server.valid()) return false;
+    TestHandle client(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+        nullptr, OPEN_EXISTING, 0, nullptr));
+    if (!client.valid()) return false;
+    dfgt::pipe::Operation connection;
+    if (connection.Connect(server.get()) != ERROR_SUCCESS) return false;
+
+    std::uint32_t sequence = 0;
+    for (auto& m : messages) {
+        m.sequence = ++sequence;
+        DWORD written = 0;
+        if (!WriteFile(client.get(), &m, static_cast<DWORD>(sizeof(m)), &written, nullptr)
+            || written != sizeof(m)) return false;
+    }
+
+    // The production session loop returns before the outer broker disconnects.
+    // The test checks its exact replies and the unread request queue.
+    if (RunClient(server.get(), state, false, false, false, false) != 0) return false;
+    DWORD available = 0;
+    if (!PeekNamedPipe(client.get(), nullptr, 0, nullptr, &available, nullptr)
+        || available != expected.size() * sizeof(Response)) return false;
+    sequence = 0;
+    for (const auto result : expected) {
+        Response reply{};
+        DWORD bytes = 0;
+        if (!ReadFile(client.get(), &reply, static_cast<DWORD>(sizeof(reply)), &bytes, nullptr)
+            || bytes != sizeof(reply) || reply.magic != dfgt::ipc::Magic
+            || reply.version != dfgt::ipc::Version || reply.size != sizeof(reply)
+            || reply.sequence != ++sequence || reply.result != result) return false;
+    }
+    if (!PeekNamedPipe(server.get(), nullptr, 0, nullptr, &available, nullptr)
+        || available != unread * sizeof(Message)) return false;
+    if (!DisconnectNamedPipe(server.get())) return false;
+
+    return true;
+}
+
 bool Run(unsigned scenario) {
     FakeState state;
     std::vector<Message> messages{MakeMessage(Command::Open)};
@@ -182,45 +228,8 @@ bool Run(unsigned scenario) {
         messages.push_back(MakeMessage(Command::Constant, 700));
     }
 
-    const auto name = std::wstring(L"\\\\.\\pipe\\DfgtSessionTest.") +
-        std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(scenario);
-    TestHandle server(CreateNamedPipeW(name.c_str(),
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, 16384, 16384, 0, nullptr));
-    if (!server.valid()) return false;
-    TestHandle client(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
-        nullptr, OPEN_EXISTING, 0, nullptr));
-    if (!client.valid()) return false;
-    dfgt::pipe::Operation connection;
-    if (connection.Connect(server.get()) != ERROR_SUCCESS) return false;
-
-    std::uint32_t sequence = 0;
-    for (auto& m : messages) {
-        m.sequence = ++sequence;
-        DWORD written = 0;
-        if (!WriteFile(client.get(), &m, static_cast<DWORD>(sizeof(m)), &written, nullptr)
-            || written != sizeof(m)) return false;
-    }
-
-    // The production session loop returns before the outer broker disconnects.
-    // The test checks its exact replies and the unread request queue.
-    if (RunClient(server.get(), state, false, false, false, false) != 0) return false;
-    DWORD available = 0;
-    if (!PeekNamedPipe(client.get(), nullptr, 0, nullptr, &available, nullptr)
-        || available != expected.size() * sizeof(Response)) return false;
-    sequence = 0;
-    for (const auto result : expected) {
-        Response reply{};
-        DWORD bytes = 0;
-        if (!ReadFile(client.get(), &reply, static_cast<DWORD>(sizeof(reply)), &bytes, nullptr)
-            || bytes != sizeof(reply) || reply.magic != dfgt::ipc::Magic
-            || reply.version != dfgt::ipc::Version || reply.size != sizeof(reply)
-            || reply.sequence != ++sequence || reply.result != result) return false;
-    }
-    if (!PeekNamedPipe(server.get(), nullptr, 0, nullptr, &available, nullptr)
-        || available != (failed ? 2 * sizeof(Message) : 0)) return false;
-    if (!DisconnectNamedPipe(server.get())) return false;
+    if (!ExchangeSession(state, messages, expected, failed ? 2u : 0u, scenario))
+        return false;
 
     // A real output failure is sticky; a protocol-only duplicate Open is not.
     const HRESULT expectedLatch = scenario == 7 || scenario == 9 ? S_OK : E_FAIL;
@@ -294,6 +303,51 @@ bool RunLatchChecks(bool emergency) {
         && state.device.rangeCalls == ranges && state.device.pollCalls == polls
         && state.device.profileCalls == 0 && state.device.closeCalls == 0;
 }
+bool RunReconnect(bool failFirst) {
+    FakeState state;
+    const auto sessionId = failFirst ? 100u : 110u;
+    if (failFirst) {
+        state.device.constantResult = E_FAIL;
+        if (!ExchangeSession(state,
+                {MakeMessage(Command::Open), MakeMessage(Command::Constant, 500)},
+                {S_OK, E_FAIL}, 0, sessionId)) return false;
+        if (state.faultLatch != E_FAIL || state.ffbClientConnected ||
+            state.failSafeCount != 1) return false;
+        state.device.constantResult = S_OK;
+    } else {
+        if (!ExchangeSession(state,
+                {MakeMessage(Command::Open), MakeMessage(Command::Constant, 500),
+                 MakeMessage(Command::Close)}, {S_OK, S_OK, S_OK}, 0, sessionId))
+            return false;
+        if (state.faultLatch != S_OK || state.ffbClientConnected ||
+            state.failSafeCount != 0) return false;
+    }
+
+    const auto constants = state.device.constantCalls;
+    const auto opens = state.device.openCalls;
+    const auto polls = state.device.pollCalls;
+    if (failFirst) {
+        if (!ExchangeSession(state,
+                {MakeMessage(Command::Open), MakeMessage(Command::Constant, 500),
+                 MakeMessage(Command::Heartbeat), MakeMessage(Command::StopAll),
+                 MakeMessage(Command::Close)},
+                {E_FAIL, E_FAIL, E_FAIL, S_OK, S_OK}, 0, sessionId + 1))
+            return false;
+        return state.faultLatch == E_FAIL && !state.ffbClientConnected
+            && state.failSafeCount == 1
+            && state.device.constantCalls == constants
+            && state.device.openCalls == opens && state.device.pollCalls == polls
+            && state.device.stopCalls == 3 && state.device.rangeCalls == 2;
+    }
+    if (!ExchangeSession(state,
+            {MakeMessage(Command::Open), MakeMessage(Command::Constant, 500),
+             MakeMessage(Command::Close)}, {S_OK, S_OK, S_OK}, 0, sessionId + 1))
+        return false;
+    return state.faultLatch == S_OK && !state.ffbClientConnected
+        && state.failSafeCount == 0 && state.device.constantCalls == constants + 1
+        && state.device.openCalls == opens
+        && state.device.stopCalls == 2 && state.device.rangeCalls == 2;
+}
 }
 
 int main() {
@@ -307,6 +361,10 @@ int main() {
         std::cerr << "Broker fault latch scenario failed\n";
         return 2;
     }
-    std::cout << "Eleven session scenarios and two fault latch scenarios passed\n";
+    if (!RunReconnect(false) || !RunReconnect(true)) {
+        std::cerr << "Broker reconnect scenario failed\n";
+        return 3;
+    }
+    std::cout << "Eleven session, two fault latch and two reconnect scenarios passed\n";
     return 0;
 }
