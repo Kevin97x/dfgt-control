@@ -57,6 +57,20 @@ A new process has no persistent proof of safe hardware state.
 
 ## Effect ownership
 
+**What players can expect in this development branch**
+
+A spring can remain active after a vibration ends. Damper and inertia
+share a slot, so one can resume when the other ends. If a profile
+change is pending, let the current effects and steering boundary
+finish. Close the game before exiting the tray agent. Exiting detaches
+the wheel and invalidates the game session.
+
+The configured 40–900 degree range remains available. Connecting a
+game alone cannot activate the additional software boundary. Physical
+direction and feel still require validation on the reference wheel.
+
+### Slot selection and recovery
+
 The provider mixes constant and periodic contributions separately for
 slot 1. The device combines them using profile gains. A boundary force
 can temporarily take over that slot. Spring uses slot 2, damper and
