@@ -32,7 +32,11 @@ std::atomic<long> g_objects{0};
 std::atomic<long> g_locks{0};
 
 #ifdef DFGT_TIMING_LAB
+#ifdef DFGT_PROVIDER_TEST
+HANDLE testClient = INVALID_HANDLE_VALUE;
+#else
 constexpr auto& kBrokerPipe = dfgt::ipc::TimingTestPipeName;
+#endif
 bool LabFastStartEnabled() noexcept {
     wchar_t value[2]{};
     return GetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", value, 2) == 1 &&
@@ -125,7 +129,16 @@ public:
 
     HRESULT Open(const wchar_t* path) noexcept {
         if (path == nullptr || path[0] == L'\0') return E_INVALIDARG;
-        Close();
+        const auto closed = Close();
+        if (FAILED(closed)) return closed;
+        failure_ = S_OK;
+#ifdef DFGT_PROVIDER_TEST
+        {
+            std::scoped_lock lock(mutex_);
+            pipe_ = testClient;
+            testClient = INVALID_HANDLE_VALUE;
+        }
+#else
         if (!WaitNamedPipeW(kBrokerPipe, 2000)) {
             const auto error = GetLastError();
             LogDiagnostic("pipe wait failed win32=%lu", static_cast<unsigned long>(error));
@@ -155,6 +168,7 @@ public:
             }
         }
 
+#endif
         dfgt::ipc::Message message{};
         message.command = dfgt::ipc::Command::Open;
         if (wcsncpy_s(
@@ -168,15 +182,18 @@ public:
         return Send(message);
     }
 
-    void Close() noexcept {
-        active_ = false;
+    HRESULT Failure() const noexcept { return failure_.load(); }
+
+    HRESULT Close() noexcept {
         std::scoped_lock lock(mutex_);
-        if (pipe_ == INVALID_HANDLE_VALUE) return;
+        active_ = false;
+        if (pipe_ == INVALID_HANDLE_VALUE) return S_OK;
         dfgt::ipc::Message message{};
         message.command = dfgt::ipc::Command::Close;
-        SendLocked(message);
-        CloseHandle(pipe_);
+        auto result = SendLocked(message);
+        if (!CloseHandle(pipe_) && SUCCEEDED(result)) result = HRESULT_FROM_WIN32(GetLastError());
         pipe_ = INVALID_HANDLE_VALUE;
+        return FAILED(Failure()) ? Failure() : result;
     }
 
     HRESULT Constant(
@@ -187,17 +204,12 @@ public:
         message.value = std::clamp(magnitude, -10000, 10000);
         message.auxiliary =
             std::clamp(periodicMagnitude, -10000, 10000);
-        const auto result = Send(message);
-        active_ = SUCCEEDED(result) &&
-            (magnitude != 0 || periodicMagnitude != 0);
-        heartbeatWake_.notify_all();
-        return result;
+        return Send(message);
     }
 
     HRESULT StopSlotOne() noexcept { return StopAll(); }
 
     HRESULT StopAll() noexcept {
-        active_ = false;
         dfgt::ipc::Message message{};
         message.command = dfgt::ipc::Command::StopAll;
         return Send(message);
@@ -226,16 +238,37 @@ public:
             std::min<DWORD>(negativeSaturation, 10000));
         message.value6 = static_cast<std::int32_t>(
             std::min<DWORD>(positiveSaturation, 10000));
-        const auto result = Send(message);
-        active_ = SUCCEEDED(result);
-        heartbeatWake_.notify_all();
-        return result;
+        return Send(message);
     }
 
 private:
     HRESULT Send(dfgt::ipc::Message& message) noexcept {
         std::scoped_lock lock(mutex_);
-        return SendLocked(message);
+        using dfgt::ipc::Command;
+        const auto command = message.command;
+        if (command == Command::Heartbeat && !active_) return S_FALSE;
+        if (command != Command::StopAll && FAILED(Failure())) return Failure();
+
+        // Serialize lease state with its acknowledgement. A failed transfer
+        // may already have reached the broker. Only cleanup may follow.
+        const auto result = SendLocked(message);
+        if (FAILED(result)) {
+            active_ = false;
+            if (SUCCEEDED(Failure())) {
+                failure_ = result;
+                if (command != Command::StopAll && command != Command::Open) {
+                    dfgt::ipc::Message cleanup{};
+                    cleanup.command = Command::StopAll;
+                    SendLocked(cleanup);
+                }
+            }
+        } else if (command == Command::StopAll) {
+            active_ = false;
+        } else if (command != Command::Open && command != Command::Heartbeat) {
+            active_ = command != Command::Constant || message.value || message.auxiliary;
+            heartbeatWake_.notify_all();
+        }
+        return FAILED(Failure()) ? Failure() : result;
     }
 
     HRESULT SendLocked(dfgt::ipc::Message& message) noexcept {
@@ -284,13 +317,14 @@ private:
             if (stop.stop_requested() || !active_) continue;
             dfgt::ipc::Message message{};
             message.command = dfgt::ipc::Command::Heartbeat;
-            if (FAILED(Send(message))) active_ = false;
+            Send(message);
         }
     }
 
     HANDLE pipe_{INVALID_HANDLE_VALUE};
     std::mutex mutex_;
     std::atomic<bool> active_{false};
+    std::atomic<HRESULT> failure_{S_OK};
     std::uint32_t sequence_{};
     std::condition_variable heartbeatWake_;
     std::jthread heartbeat_;
@@ -389,24 +423,29 @@ public:
         fastStart_.Invalidate();
 #endif
         if (begin == 0) {
-            transport_.StopAll();
-            lastRendered_ = 0;
-            transport_.Close();
+            const auto stopped = StopOutputsLocked();
+            const auto closed = transport_.Close();
             effects_.clear();
-            externalId_ = 0;
-            return S_OK;
+            initialized_ = false;
+            return FAILED(stopped) ? stopped : closed;
         }
         if (initInfo == nullptr) return E_INVALIDARG;
         const auto* info = static_cast<const DIHIDFFINITINFO*>(initInfo);
         if (info->dwSize < sizeof(DIHIDFFINITINFO) || info->pwszDeviceInterface == nullptr) {
             return E_INVALIDARG;
         }
-        const auto result = transport_.Open(info->pwszDeviceInterface);
-        if (FAILED(result)) return result;
+        if (initialized_) return DIERR_ALREADYINITIALIZED;
+        auto result = transport_.Open(info->pwszDeviceInterface);
+        if (SUCCEEDED(result)) result = StopOutputsLocked();
+        if (FAILED(result)) {
+            transport_.Close();
+            return result;
+        }
+        initialized_ = true;
         externalId_ = externalId;
         actuatorsEnabled_ = true;
         paused_ = false;
-        return transport_.StopAll();
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE GetVersions(DIDRIVERVERSIONS* versions) override {
@@ -428,8 +467,8 @@ public:
             "SetGain externalId=%lu gain=%lu",
             static_cast<unsigned long>(externalId),
             static_cast<unsigned long>(gain));
-        if (!Matches(externalId) || gain > 10000) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+        if (!Matches(externalId) || gain > 10000) return E_INVALIDARG;
 #ifdef DFGT_TIMING_LAB
         fastStart_.Invalidate();
 #endif
@@ -442,8 +481,8 @@ public:
             "SendForceFeedbackCommand externalId=%lu command=%lu",
             static_cast<unsigned long>(externalId),
             static_cast<unsigned long>(command));
-        if (!Matches(externalId)) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+        if (!Matches(externalId)) return E_INVALIDARG;
 #ifdef DFGT_TIMING_LAB
         fastStart_.Invalidate();
 #endif
@@ -451,20 +490,17 @@ public:
         case DISFFC_RESET:
             effects_.clear();
             paused_ = false;
-            lastRendered_ = 0;
-            return transport_.StopAll();
+            return StopOutputsLocked();
         case DISFFC_STOPALL:
             for (auto& [_, effect] : effects_) {
                 effect.playing = false;
                 effect.conditionStarted = false;
             }
             paused_ = false;
-            lastRendered_ = 0;
-            return transport_.StopAll();
+            return StopOutputsLocked();
         case DISFFC_PAUSE:
             paused_ = true;
-            lastRendered_ = 0;
-            return transport_.StopAll();
+            return StopOutputsLocked();
         case DISFFC_CONTINUE:
             paused_ = false;
             return RenderEverythingLocked(std::chrono::steady_clock::now());
@@ -473,8 +509,7 @@ public:
             return RenderEverythingLocked(std::chrono::steady_clock::now());
         case DISFFC_SETACTUATORSOFF:
             actuatorsEnabled_ = false;
-            lastRendered_ = 0;
-            return transport_.StopAll();
+            return StopOutputsLocked();
         default:
             return E_INVALIDARG;
         }
@@ -483,10 +518,10 @@ public:
     HRESULT STDMETHODCALLTYPE GetForceFeedbackState(
         DWORD externalId,
         DIDEVICESTATE* state) override {
+        std::scoped_lock lock(stateMutex_);
         if (!Matches(externalId) || state == nullptr || state->dwSize < sizeof(DIDEVICESTATE)) {
             return E_INVALIDARG;
         }
-        std::scoped_lock lock(stateMutex_);
         state->dwState = 0;
         if (paused_) state->dwState |= DIGFFS_PAUSED;
         if (actuatorsEnabled_) state->dwState |= DIGFFS_ACTUATORSON;
@@ -502,6 +537,7 @@ public:
         DWORD* handle,
         const DIEFFECT* effect,
         DWORD flags) override {
+        std::scoped_lock lock(stateMutex_);
         if (!Matches(externalId) || handle == nullptr || effect == nullptr) return E_INVALIDARG;
         LogDiagnostic(
             "DownloadEffect externalId=%lu effectId=%lu flags=%lu handle=%lu",
@@ -520,7 +556,6 @@ public:
         if (FAILED(parseResult)) return parseResult;
         if ((flags & DIEP_NODOWNLOAD) != 0) return S_OK;
 
-        std::scoped_lock lock(stateMutex_);
 #ifdef DFGT_TIMING_LAB
         fastStart_.Invalidate();
 #endif
@@ -555,8 +590,8 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE DestroyEffect(DWORD externalId, DWORD handle) override {
-        if (!Matches(externalId) || handle == kInvalidEffectHandle) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+        if (!Matches(externalId) || handle == kInvalidEffectHandle) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
 #ifdef DFGT_TIMING_LAB
@@ -580,8 +615,8 @@ public:
             static_cast<unsigned long>(handle),
             static_cast<unsigned long>(mode),
             static_cast<unsigned long>(iterations));
-        if (!Matches(externalId)) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+        if (!Matches(externalId)) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
         if (iterations == 0) return E_INVALIDARG;
@@ -624,8 +659,8 @@ public:
             "StopEffect externalId=%lu handle=%lu",
             static_cast<unsigned long>(externalId),
             static_cast<unsigned long>(handle));
-        if (!Matches(externalId)) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+        if (!Matches(externalId)) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
 #ifdef DFGT_TIMING_LAB
@@ -646,10 +681,12 @@ public:
         DWORD externalId,
         DWORD handle,
         DWORD* status) override {
-        if (!Matches(externalId) || status == nullptr) return E_INVALIDARG;
         std::scoped_lock lock(stateMutex_);
+        if (!Matches(externalId) || status == nullptr) return E_INVALIDARG;
         const auto found = effects_.find(handle);
         if (found == effects_.end()) return DIERR_NOTDOWNLOADED;
+        const auto failure = transport_.Failure();
+        if (FAILED(failure)) return failure;
         *status = found->second.playing && !paused_ && actuatorsEnabled_
             ? DIEGES_PLAYING
             : 0;
@@ -803,7 +840,7 @@ private:
     }
 
     bool Matches(DWORD externalId) const noexcept {
-        return externalId_ == externalId;
+        return initialized_ && externalId_ == externalId;
     }
 
     static std::int32_t EvaluateEffect(
@@ -996,11 +1033,16 @@ private:
         return S_OK;
     }
 
-    HRESULT RenderEverythingLocked(
-        std::chrono::steady_clock::time_point now) noexcept {
-        const auto stopResult = transport_.StopAll();
+    HRESULT StopOutputsLocked() noexcept {
+        const auto result = transport_.StopAll();
         lastRendered_ = 0;
         lastPeriodicRendered_ = 0;
+        return result;
+    }
+
+    HRESULT RenderEverythingLocked(
+        std::chrono::steady_clock::time_point now) noexcept {
+        const auto stopResult = StopOutputsLocked();
         if (FAILED(stopResult)) return stopResult;
         for (auto& [_, effect] : effects_) effect.conditionStarted = false;
         const auto softwareResult = RenderAllLocked(now);
@@ -1014,14 +1056,14 @@ private:
         effect.conditionStarted = false;
         effect.hasDeadline = effect.durationUs != INFINITE;
         if (!effect.hasDeadline) return;
-        const auto boundedIterations = iterations == INFINITE
-            ? static_cast<std::uint64_t>(UINT32_MAX)
-            : static_cast<std::uint64_t>(iterations);
-        const auto totalUs = std::min<std::uint64_t>(
-            static_cast<std::uint64_t>(effect.durationUs) * boundedIterations,
-            static_cast<std::uint64_t>(std::chrono::microseconds::max().count()));
-        effect.deadline = effect.startsAt +
-            std::chrono::microseconds(totalUs);
+        // Clamp before converting microseconds to the finer steady-clock ticks.
+        using Clock = std::chrono::steady_clock;
+        const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::time_point::max() - effect.startsAt).count();
+        const auto totalUs = static_cast<std::uint64_t>(effect.durationUs) * iterations;
+        effect.deadline = totalUs > static_cast<std::uint64_t>(remaining)
+            ? Clock::time_point::max()
+            : effect.startsAt + std::chrono::microseconds(static_cast<std::int64_t>(totalUs));
     }
 
     void NotifyEffectStarted() noexcept {
@@ -1033,6 +1075,7 @@ private:
 
 #ifdef DFGT_TIMING_LAB
     bool HasTimerWorkLocked() const noexcept {
+        if (FAILED(transport_.Failure())) return false;
         const bool playing = std::any_of(effects_.begin(), effects_.end(),
             [](const auto& entry) { return entry.second.playing; });
         return dfgt::timing::NeedsTimerWork(playing, lastRendered_,
@@ -1060,6 +1103,7 @@ private:
 
             {
                 std::scoped_lock lock(stateMutex_);
+                if (FAILED(transport_.Failure())) continue;
                 const auto now = std::chrono::steady_clock::now();
                 bool rerenderConditions = false;
                 for (auto& [_, effect] : effects_) {
@@ -1092,7 +1136,8 @@ private:
     BrokerTransport transport_;
     std::mutex stateMutex_;
     std::unordered_map<DWORD, EffectState> effects_;
-    std::atomic<DWORD> externalId_{};
+    DWORD externalId_{};
+    bool initialized_{};
     DWORD nextHandle_{kFirstEffectHandle};
     DWORD globalGain_{10000};
     bool actuatorsEnabled_{true};

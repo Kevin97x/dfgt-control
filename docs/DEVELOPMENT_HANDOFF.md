@@ -221,3 +221,19 @@ workspace, investigate failures, and bring Kevin decisions rather than
 repeated routine commands. Keep separate review of changes. When
 hardware or safety evidence is missing, clearly label the blocker and
 continue useful hardware-independent work instead of inventing results.
+
+## 8. Local review update (2026-12-17, supersedes sections 1 and 6)
+
+Review branch review/provider-scheduler-19a8c3e starts at 19a8c3e.
+Build 116 passed on that base. The no-force idle comparison and initial
+provider fault regressions are complete locally. See PERFORMANCE.md
+and broker-failsafe-validation.md for measurements, failures and limits.
+No approval to push, merge, install or release is implied.
+
+Next, test concurrent condition and software effect ownership with
+inert transport. In particular, inspect the broker's zero Constant
+path (device StopAll) while a condition remains logically active.
+Review delayed starts across pause/off, duration updates, infinite
+iterations and range interaction before changing mixing semantics.
+Keep scheduling and overlapped HID experiments isolated. Hosted CI
+for the new code, game/input checks and physical gates remain open.

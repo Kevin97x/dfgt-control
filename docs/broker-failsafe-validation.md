@@ -145,3 +145,52 @@ measurement and logical 250 ms expiration check. No ordinary
 provider, broker, installer, watchdog or transport behavior change.
 Pure policy tests check playing and cached outputs, physical no-force
 worker timing and full concurrency regression still pending.
+
+## Provider session and idle worker regression (2026-12-17)
+
+Local review based on 19a8c3e. Hosted builds 115 and 116 passed
+11/11 per architecture and hosted lifecycle checks before these edits.
+The new private-pipe test reproduced a masked Close failure and automatic
+resubmission of a failed constant on the original provider logic.
+
+Provider changes serialize external identity checks with effect state,
+reject duplicate initialization, clear both output caches on stop and
+bound deadline conversion to the steady clock. Lease activity changes
+under the transport lock. The first failed exchange blocks further
+force commands in that session. Failed force/heartbeat exchanges trigger
+best-effort stop cleanup. End attempts StopAll and Close and reports
+the first failure. This does not persist across sessions or replace the
+broker fault latch. Synchronous pipe calls still have no hard deadline.
+
+The new test compiles the provider with a preconnected process-specific
+message pipe. It cannot reach a broker or HID endpoint. Both scheduler
+modes exercise finite expiry, delayed spring, overlapping constants,
+updates, gain, pause, actuator commands, reset, periodic cache cleanup,
+large duration products, heartbeat, shutdown and transport failures.
+Timing tests use real threads and bounded observation, not exhaustive
+interleaving coverage. See PERFORMANCE.md for toolchain and device data.
+
+From the review root, for each of x64 and x86 with the existing VS 2022
+build folders, ran the following PowerShell sequence (x64 shown).
+
+```powershell
+$d = 'ffb-driver/build-x64'
+cmake -S ffb-driver -B $d
+cmake --build $d --config Release -- /nr:false /v:quiet
+ctest --test-dir $d -C Release --repeat until-fail:3 --timeout 30 --output-on-failure
+foreach ($dll in 'DfgtDirectInputFfb','DfgtDirectInputFfbTimingLab') {
+    & "$d/Release/DfgtFfbComSmoke.exe" (Resolve-Path "$d/Release/$dll.dll").Path
+}
+```
+
+All 12 targets passed three times per architecture and all four DLL
+activation/unload checks passed without device arguments. An initial
+parallel build stalled and was stopped. Serial builds completed.
+Ran the corresponding ffb-driver/tests/*.Tests.ps1 scripts individually.
+VerifyHvciStack, LegacyMigrationInventory, LegacyRemovalEvidence,
+LegacyBackupVerification (after retry with CIM access), UninstallOwnership,
+InstallPreflight, LegacyBusDiagnostics and LegacyRecoveryPlan passed.
+LegacyPackageExport stopped at the live DISM inventory with insufficient
+privileges even outside the sandbox. LegacyRegistryScope and
+LegacyRegistryRehearsal write scratch keys and were left for hosted CI.
+No local installer, full release packaging or powered validation.

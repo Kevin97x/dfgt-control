@@ -411,3 +411,41 @@ and its provider threads, not the broker or the driver stack. CPU time
 is coarse, and cycles depend on clock/scheduling. Four pure policy
 checks cover idle/playing/cache states, not full worker wake races.
 CI and physical no-force comparison pending.
+
+## 2026-12-17 idle scheduler validation
+
+Windows 11 build 26300, MSVC 19.44.35230, SDK 10.0.26100.0,
+CMake 4.4.4, Release x64. Local review based on 19a8c3e,
+provider Git blob cdd93e67ed1403950e0f0d85a355e357bb574877.
+This supersedes the pending comparison above. The provider includes
+the session fault handling described in broker-failsafe-validation.md.
+
+With motor power disconnected and the owner confirming clear travel
+and no other clients, process inspection was clear and
+`DfgtNativeModeProbe.exe --discover` found one native 046D:C29A
+REV_1322. No mode switch. Ran one `DfgtFfbBroker.exe --timing-no-force-overlapped`
+and sequential `DfgtFfbTimingProbe.exe --scheduler-baseline` and
+`--scheduler-idle` after each ready signal. Both used fast start off.
+Real stop/range traffic was allowed. Force writes were suppressed.
+
+| Mode | Idle seconds | Process CPU ms | Process cycles | Observed 250 ms expiry (ms) | Mean StopAll processing (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 5.001866 | 0 | 20603600 | 257.0713 | 11.6292 |
+| Idle wait | 5.006343 | 0 | 2765640 | 250.1138 | 11.3593 |
+
+Both sessions returned 11 messages, two logical constants (one nonzero,
+maximum 500), four StopAll and three heartbeats. No dropped samples.
+All 12 valid parameter sets passed, both invalid cases were rejected
+and the DLL unloaded each time. The broker has no graceful exit command.
+The supervisor terminated only its own waiting broker after the second
+Close, both summaries and the next ready signal, then verified exit.
+
+Three separate x64 `DfgtProviderSchedulerTests.exe --measure` pairs
+with an in-process fake endpoint gave baseline/idle cycles of
+22410120/2771340, 20770420/2064920 and 21118500/2137120 over 5.00–5.02 s.
+Observed expiry was 262.934–269.364 ms and 252.255–263.880 ms respectively.
+These figures include the fake server thread. CPU time read zero in all
+runs at this resolution. The cycle reduction is directional evidence
+only. A single device pair cannot establish a latency or CPU guarantee.
+No powered response, production transport improvement or game behavior
+was measured. The scheduler remains opt-in in the timing DLL.

@@ -259,3 +259,15 @@ target_link_options(DfgtFfbTimingProbe PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 target_link_libraries(DfgtFfbTimingProbe PRIVATE dxguid hid setupapi cfgmgr32)
 set_target_properties(DfgtFfbTimingProbe PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_dependencies(DfgtFfbTimingProbe DfgtDirectInputFfbTimingLab)
+
+add_executable(DfgtProviderSchedulerTests tests/ProviderSchedulerTests.cpp)
+target_compile_features(DfgtProviderSchedulerTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtProviderSchedulerTests PRIVATE
+    UNICODE _UNICODE DIRECTINPUT_VERSION=0x0800 WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtProviderSchedulerTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtProviderSchedulerTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtProviderSchedulerTests PRIVATE dxguid)
+set_target_properties(DfgtProviderSchedulerTests PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_test(NAME provider-scheduler COMMAND DfgtProviderSchedulerTests)
+set_tests_properties(provider-scheduler PROPERTIES TIMEOUT 20)
