@@ -29,7 +29,7 @@ benchmark shortcuts, duplicated logic and speculative frameworks.
 A responsive graphical configuration application and graphical installer AND
 uninstaller are mandatory. Retain the existing WPF architecture unless a
 replacement has a demonstrated benefit. Require install, upgrade, repair,
-removal, practical rollback, UAC, Windows Installed Apps registration, progress,
+removal, UAC, Windows Installed Apps registration, progress,
 clear errors, persistent maintenance logs, integrity checks and profile retention.
 Normal use must not require manual PowerShell. These are requirements, not claims
 that all features already work. Reject connected C294/C29A devices and active
@@ -42,7 +42,13 @@ experimental optimizations opt-in until validated. Never trade safety or
 correctness for latency. Avoid generic transaction frameworks, speculative
 hardware support and public release infrastructure without a concrete need.
 
-Roadmap: focused installer hardening and practical recovery; approved physical
+Do not implement version rollback, automatic version snapshots, uninstall reversal,
+or a general recovery framework. Keep scoped ownership checks, safe failure handling,
+profile retention and existing migration evidence; never delete existing backups.
+Remove the obsolete rollback UI, implementation and dedicated tests together.
+Retain normal install, upgrade, repair and graphical uninstall tests.
+
+Roadmap: finish simple graphical maintenance; approved physical
 FFB validation; actual owner game compatibility; measured performance tuning;
 code review and regression tests; stable personal-use build. Completion requires
 reliable input and FFB, tested games, measured performance, secure Windows
@@ -115,7 +121,7 @@ Never disable Secure Boot, HVCI/VBS, Defender or other protections, alter
 driver signing policy, change system-wide timer resolution/real-time priority,
 or modify unrelated drivers/apps (including G HUB). No registry writes,
 driver migration/removal, installation, service changes or persistent
-configuration changes without separately scoped explicit approval and rollback.
+configuration changes without separately scoped explicit approval and a safe recovery plan.
 
 Before ANY test that opens or writes to the physical wheel, obtain
 current-session human confirmation that external motor power is disconnected,
