@@ -135,10 +135,9 @@ Assert-NoDevice
 Write-Host 'Hosted installation/repair/uninstallation lifecycle passed. No legacy driver restoration or hardware test performed.'
 
 # Exercise the GUI's filesystem/registration worker separately from the UAC UI.
-# Use a private stage because rollback replaces its payload with the snapshot.
 $fixture = Join-Path $env:RUNNER_TEMP ('DfgtSetup-' + [guid]::NewGuid().ToString('N'))
 Copy-Item -LiteralPath $package -Destination $fixture -Recurse
-foreach ($file in 'Maintenance.ps1','Recovery.ps1') {
+foreach ($file in @('Maintenance.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\ffb-driver\setup\$file") -Destination $fixture
 }
 $worker = Join-Path $fixture 'Maintenance.ps1'
@@ -152,8 +151,6 @@ $release | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releasePath -Enco
 & $worker -Action Upgrade
 & $worker -Action Repair
 Assert-True ((Assert-Installed).version -eq '0.2.0-ci') 'Setup upgraded version'
-& $worker -Action Rollback
-Assert-True ((Assert-Installed).version -eq $initialVersion) 'Setup rollback preserved upgrade snapshot'
 & $worker -Action Remove
 Assert-NoAutostart
 Assert-NoDevice

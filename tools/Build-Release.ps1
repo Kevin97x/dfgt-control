@@ -89,7 +89,6 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\LegacyBackupVerification.Tests.ps1')
     & (Join-Path $driver 'tests\UninstallOwnership.Tests.ps1')
     & (Join-Path $driver 'tests\InstallPreflight.Tests.ps1')
-    & (Join-Path $driver 'tests\SetupRecovery.Tests.ps1')
     & (Join-Path $driver 'tests\MaintenanceSafety.Tests.ps1')
     Invoke-Checked dotnet @('run', '--project', (Join-Path $driver 'tests\ProfileChecks\ProfileChecks.csproj'), '-c', 'Release')
     & (Join-Path $driver 'tests\LegacyBusDiagnostics.Tests.ps1')
@@ -200,7 +199,7 @@ $manifestFiles = Get-ChildItem -LiteralPath $stage -File -Recurse |
             sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
         }
     }
-$setupFiles = foreach ($name in 'Maintenance.ps1', 'Recovery.ps1') {
+$setupFiles = foreach ($name in @('Maintenance.ps1')) {
     [ordered]@{
         path = $name
         sha256 = (Get-FileHash -LiteralPath (Join-Path $driver "setup\$name") -Algorithm SHA256).Hash

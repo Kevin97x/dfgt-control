@@ -11,7 +11,6 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Recovery.ps1" LogicalName="Recovery.ps1" />
     <EmbeddedResource Include="Maintenance.ps1" LogicalName="worker" />
     <EmbeddedResource Include="..\scripts\Install-DfgtFfb.ps1;..\scripts\Uninstall-DfgtFfb.ps1;..\scripts\InstallPreflight.ps1;..\scripts\UninstallOwnership.ps1;..\scripts\MaintenanceSafety.ps1">
       <LogicalName>scripts/%(Filename)%(Extension)</LogicalName>

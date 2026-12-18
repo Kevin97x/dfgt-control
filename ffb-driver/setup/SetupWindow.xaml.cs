@@ -9,7 +9,7 @@ using System.Windows;
 
 namespace DfgtSetup;
 
-internal enum TaskKind { Install, Repair, Upgrade, Rollback, Remove }
+internal enum TaskKind { Install, Repair, Upgrade, Remove }
 
 internal static class Bundle
 {
@@ -42,7 +42,7 @@ internal static class Bundle
                     StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Embedded file failed verification: {name}");
         }
-        foreach (var (resource, name) in new[] { ("worker", "Maintenance.ps1"), ("Recovery.ps1", "Recovery.ps1") })
+        foreach (var (resource, name) in new[] { ("worker", "Maintenance.ps1") })
         {
             var entry = root.GetProperty("setupFiles").EnumerateArray().Single(
                 f => f.GetProperty("path").GetString() == name);
@@ -86,10 +86,10 @@ internal static class Bundle
     internal static TaskKind[] Choices(string? current, string next)
     {
         if (current == null) return [TaskKind.Install];
-        if (current == next) return [TaskKind.Repair, TaskKind.Rollback, TaskKind.Remove];
+        if (current == next) return [TaskKind.Repair, TaskKind.Remove];
         if (current == "unversioned" || (Valid(current) && IsUpgrade(current, next)))
-            return [TaskKind.Upgrade, TaskKind.Rollback, TaskKind.Remove];
-        return [TaskKind.Rollback, TaskKind.Remove];
+            return [TaskKind.Upgrade, TaskKind.Remove];
+        return [TaskKind.Remove];
     }
 
     internal static async Task Apply(TaskKind task)
@@ -101,7 +101,7 @@ internal static class Bundle
         Directory.CreateDirectory(stage);
         try
         {
-            foreach (var name in Files.Append("release-manifest.json").Append("worker").Append("Recovery.ps1"))
+            foreach (var name in Files.Append("release-manifest.json").Append("worker"))
             {
                 var path = Path.Combine(stage, name == "worker" ? "Maintenance.ps1" : name);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -166,10 +166,9 @@ public partial class SetupWindow : Window
         Description.Text = choice switch
         {
             TaskKind.Install => "Install both DirectInput providers, the broker, tray agent and profile editor.",
-            TaskKind.Repair => "Verify ownership, back up and refresh the same version. Modified files block repair.",
-            TaskKind.Upgrade => "Save the current runtime and replace all five components. For an unversioned installation, verify the previous version manually first.",
-            TaskKind.Rollback => "Restore the last pre-upgrade runtime and refresh registration. This does not restore legacy drivers or import registry files.",
-            _ => "Back up the runtime and remove only verified DFGT Control files and registrations."
+            TaskKind.Repair => "Verify ownership and refresh the same version. Modified files block repair.",
+            TaskKind.Upgrade => "Replace all five verified runtime components. For an unversioned installation, verify the previous version manually first.",
+            _ => "Remove only verified DFGT Control files and registrations."
         };
         Status.Text = "Windows will request approval for system changes.";
         Apply.IsEnabled = Ready.IsChecked == true && !busy;
