@@ -447,3 +447,16 @@ Both provider DLLs passed COM activation/unload on both architectures.
 The new unpackaged rehearsal self-test covers seven private-pipe cases.
 Only the self-test has run. See FFB-QUALIFICATION.md before any further
 hardware work. No powered path, installation or physical test.
+
+## 20. Setup preview
+
+On review/alpha4-setup above b73245e, the separate WPF installer uses
+the existing ownership/preflight scripts. See SETUP.md. Local .NET 10
+Release build passed. With a synthetic payload, the single-file
+--self-test and --verify succeeded and a modified x86 payload was
+rejected. PowerShell 7 InstallPreflight.Tests.ps1 (12), UninstallOwnership.Tests.ps1
+(10) and SetupRecovery.Tests.ps1 passed using temporary fixtures.
+Windows PowerShell refused the fixture script under its execution policy.
+No policy changes. No local UI, elevation, installation or registry tests.
+The hosted-only lifecycle extension and real release packaging await CI.
+Do not promote this preview on the strength of the synthetic checks.

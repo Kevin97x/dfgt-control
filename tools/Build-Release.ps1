@@ -4,6 +4,7 @@ param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')]
     [string]$Version,
 
+    [switch]$BuildSetup,
     [switch]$SkipTests
 )
 
@@ -88,6 +89,7 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\LegacyBackupVerification.Tests.ps1')
     & (Join-Path $driver 'tests\UninstallOwnership.Tests.ps1')
     & (Join-Path $driver 'tests\InstallPreflight.Tests.ps1')
+    & (Join-Path $driver 'tests\SetupRecovery.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyBusDiagnostics.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyPackageExport.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyRecoveryPlan.Tests.ps1')
@@ -202,6 +204,20 @@ $manifest = [ordered]@{
     (Join-Path $stage 'release-manifest.json'),
     ($manifest | ConvertTo-Json -Depth 5),
     [Text.UTF8Encoding]::new($false))
+
+# Development installer is built separately and never added to the runtime ZIP.
+if ($BuildSetup) {
+    $out = Join-Path $artifacts "setup-v$Version"
+    Invoke-Checked dotnet @('publish', (Join-Path $driver 'setup\DfgtSetup.csproj'),
+        '-c', 'Release', '-p:PublishSingleFile=true', "-p:PayloadRoot=$stage", '-o', $out)
+    $setup = Join-Path $out 'DfgtSetup.exe'
+    foreach ($mode in '--self-test', '--verify') {
+        $test = Start-Process -FilePath $setup -ArgumentList $mode -WindowStyle Hidden -Wait -PassThru
+        if ($test.ExitCode -ne 0) { throw "Setup validation failed: $mode" }
+    }
+    $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$setup.sha256", "$digest  DfgtSetup.exe", [Text.UTF8Encoding]::new($false))
+}
 
 Compress-Archive -LiteralPath $stage -DestinationPath $zip `
     -CompressionLevel Optimal

@@ -134,6 +134,32 @@ foreach ($root in $oemRoots) {
 Assert-NoDevice
 Write-Host 'Hosted installation/repair/uninstallation lifecycle passed. No legacy driver restoration or hardware test performed.'
 
+# Exercise the GUI's filesystem/registration worker separately from the UAC UI.
+# Use a private stage because rollback replaces its payload with the snapshot.
+$fixture = Join-Path $env:RUNNER_TEMP ('DfgtSetup-' + [guid]::NewGuid().ToString('N'))
+Copy-Item -LiteralPath $package -Destination $fixture -Recurse
+foreach ($file in 'Maintenance.ps1','Recovery.ps1') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "..\ffb-driver\setup\$file") -Destination $fixture
+}
+$worker = Join-Path $fixture 'Maintenance.ps1'
+$releasePath = Join-Path $fixture 'release-manifest.json'
+$release = Get-Content -LiteralPath $releasePath -Raw | ConvertFrom-Json
+$initialVersion = $release.version
+& $worker -Action Install
+Assert-True ((Assert-Installed).version -eq $initialVersion) 'Setup fresh version'
+$release.version = '0.2.0-ci'
+$release | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releasePath -Encoding UTF8
+& $worker -Action Upgrade
+& $worker -Action Repair
+Assert-True ((Assert-Installed).version -eq '0.2.0-ci') 'Setup upgraded version'
+& $worker -Action Rollback
+Assert-True ((Assert-Installed).version -eq $initialVersion) 'Setup rollback preserved upgrade snapshot'
+& $worker -Action Remove
+Assert-NoAutostart
+Assert-NoDevice
+Assert-True (-not (Test-Path -LiteralPath $installRoot)) 'Setup removal'
+Write-Host 'Hosted setup worker lifecycle passed with synthetic version change.'
+
 
 # Second lifecycle: actual installer and uninstaller against synthetic
 # legacy metadata. This code is intentionally CI-only, not a restore tool.

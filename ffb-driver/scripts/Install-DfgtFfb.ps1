@@ -245,6 +245,7 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
     $shortcut.Save()
 
     $manifest = [ordered]@{
+        version = (Get-Content -LiteralPath (Join-Path $driverRoot 'release-manifest.json') -Raw | ConvertFrom-Json).version
         installedAt = (Get-Date).ToString('o')
         installedBy = $identity.Name
         installRoot = $InstallRoot
