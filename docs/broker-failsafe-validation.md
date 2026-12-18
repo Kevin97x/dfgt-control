@@ -356,3 +356,15 @@ and missing stop ACK. No HID or real broker involved. CI pending.
 A client timeout does not cancel a broker-side command or establish
 physical stop. Control server and synchronous HID remain separate
 limitations.
+
+## Control shutdown and one-shot rehearsal after 67e1324
+
+Hosted #126 (50143727641) passed 15/15 tests per architecture, packaging
+and both disposable lifecycle checks. This closes the pending CI note for
+tray IPC. The server still had synchronous connect/read/write and could
+outlive the security descriptor when creation of the FFB pipe failed.
+The development branch uses an event signalled by the stop token, drains
+cancelled pipe operations and joins before freeing security data. Idle
+connections have no polling timeout. A blocked response gets 1 second.
+This does not cancel already dispatched commands or synchronous HID.
+See [qualification and recovery](FFB-QUALIFICATION.md).

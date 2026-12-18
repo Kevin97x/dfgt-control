@@ -291,3 +291,13 @@ target_compile_options(DfgtControlClientTests PRIVATE /W4 /WX /permissive- /guar
 target_link_options(DfgtControlClientTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
 add_test(NAME control-client-transaction-safety COMMAND DfgtControlClientTests)
 set_tests_properties(control-client-transaction-safety PROPERTIES TIMEOUT 20)
+
+# Never packaged. Automated runs use private pipes only.
+add_executable(DfgtFfbRehearsal tests/FfbRehearsal.cpp shared/NativeDeviceDiscovery.cpp)
+target_compile_features(DfgtFfbRehearsal PRIVATE cxx_std_20)
+target_compile_definitions(DfgtFfbRehearsal PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtFfbRehearsal PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtFfbRehearsal PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtFfbRehearsal PRIVATE hid setupapi cfgmgr32)
+add_test(NAME ffb-rehearsal COMMAND DfgtFfbRehearsal --self-test)
+set_tests_properties(ffb-rehearsal PROPERTIES TIMEOUT 10)

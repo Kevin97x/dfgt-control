@@ -18,12 +18,16 @@ public:
     Operation(const Operation&) = delete;
     Operation& operator=(const Operation&) = delete;
 
-    DWORD Connect(HANDLE pipe) noexcept {
+    DWORD Connect(HANDLE pipe, HANDLE shutdown = nullptr) noexcept {
         if (!event_) return error_;
         if (ConnectNamedPipe(pipe, &operation_)) return ERROR_SUCCESS;
         const DWORD error = GetLastError();
         if (error == ERROR_PIPE_CONNECTED) return ERROR_SUCCESS;
         if (error != ERROR_IO_PENDING) return error;
+        if (shutdown) {
+            const DWORD result = WaitOrCancel(pipe, shutdown, INFINITE);
+            if (result != ERROR_SUCCESS) return result;
+        }
         DWORD bytes = 0;
         return GetOverlappedResult(pipe, &operation_, &bytes, TRUE)
             ? ERROR_SUCCESS : GetLastError();
@@ -35,9 +39,9 @@ public:
     // possibly consumed message. No buffer is released before cancellation drains.
     template<class Check>
     DWORD Transfer(HANDLE pipe, bool write, void* buffer, DWORD size,
-                   Check check, DWORD checkIntervalMs = 5) noexcept {
+                   Check check, DWORD checkIntervalMs = 5, HANDLE shutdown = nullptr) noexcept {
         if (!event_) return error_;
-        if (checkIntervalMs == 0 || checkIntervalMs == INFINITE)
+        if (checkIntervalMs == 0 || (!shutdown && checkIntervalMs == INFINITE))
             return ERROR_INVALID_PARAMETER;
         // Sequential transfers may share this event. Completion or the
         // cancellation drain below always precedes reuse. Never reuse the
@@ -54,7 +58,14 @@ public:
         if (!immediate) {
             const DWORD error = GetLastError();
             if (error != ERROR_IO_PENDING) return error;
-            for (;;) {
+            if (shutdown) {
+                // With a shutdown event, wait once for completion, shutdown
+                // or an absolute per-operation timeout. No idle polling.
+                const DWORD result = WaitOrCancel(pipe, shutdown, checkIntervalMs);
+                if (result != ERROR_SUCCESS) return result;
+                if (!GetOverlappedResult(pipe, &operation_, &bytes, FALSE))
+                    return GetLastError();
+            } else for (;;) {
                 const DWORD wait = WaitForSingleObject(event_, checkIntervalMs);
                 if (wait == WAIT_OBJECT_0) {
                     if (!GetOverlappedResult(pipe, &operation_, &bytes, FALSE))
@@ -75,6 +86,18 @@ public:
     }
 
 private:
+    DWORD WaitOrCancel(HANDLE pipe, HANDLE shutdown, DWORD timeout) noexcept {
+        HANDLE events[]{shutdown, event_};
+        const auto result = WaitForMultipleObjects(2, events, FALSE, timeout);
+        if (result == WAIT_OBJECT_0 + 1) return ERROR_SUCCESS;
+        const DWORD error = result == WAIT_FAILED ? GetLastError() :
+            result == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_OPERATION_ABORTED;
+        CancelIoEx(pipe, &operation_);
+        DWORD bytes{};
+        GetOverlappedResult(pipe, &operation_, &bytes, TRUE);
+        return error;
+    }
+
     HANDLE event_{};
     OVERLAPPED operation_{};
     DWORD error_{ERROR_NOT_ENOUGH_MEMORY};

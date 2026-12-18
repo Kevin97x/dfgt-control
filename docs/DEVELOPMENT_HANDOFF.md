@@ -428,3 +428,22 @@ Private-pipe tests verify exact request, valid busy deferral, stop ACK,
 short/incorrect reply, missing status/stop response and no reconnect.
 Win32 release build list updated. CI pending; no installation or
 physical test in this browser session.
+
+## 19. Alpha 3 reference and Alpha 4 development
+
+PR #39 on 67e1324 remains a draft. Hosted #126 passed. The owner
+reports Alpha 3 RC installed and backed up, superseding older local
+Alpha 2 references. Preserve that installation and the separate Alpha 2
+rollback package. Button 11 has a known physical defect. Initial and
+neutral readings require separate review. No physical force qualification
+or complete rollback is established.
+
+On review/alpha4-failsafe, MSVC 2022 Release with SDK 10.0.26100.0,
+local CMake builds in ffb-driver/build-x64 and build-x86 passed 16/16
+each. Run ctest --test-dir <build> -C Release --output-on-failure.
+The sandbox returned Win32 2 on private WaitNamedPipe. Both broker-session
+and control-client tests passed outside that restriction per architecture.
+Both provider DLLs passed COM activation/unload on both architectures.
+The new unpackaged rehearsal self-test covers seven private-pipe cases.
+Only the self-test has run. See FFB-QUALIFICATION.md before any further
+hardware work. No powered path, installation or physical test.

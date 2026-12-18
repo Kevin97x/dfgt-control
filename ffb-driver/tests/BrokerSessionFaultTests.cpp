@@ -693,9 +693,55 @@ bool RunTimingLab() {
 }
 }
 
+static bool ControlShutdown(bool connect) {
+    FakeState state;
+    const auto name = std::wstring(L"\\\\.\\pipe\\DfgtControlShutdown.") +
+        std::to_wstring(GetCurrentProcessId());
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+    std::jthread worker([&](std::stop_token stop) {
+        RunControlServer(state, security, false, stop, name.c_str());
+    });
+    const auto deadline = GetTickCount64() + 2000;
+    while (!WaitNamedPipeW(name.c_str(), 50)) {
+        const auto error = GetLastError();
+        if (GetTickCount64() >= deadline) {
+            std::cerr << "Wait for private control pipe: " << error << " connect=" << connect << "\n";
+            return false;
+        }
+        Sleep(1);
+    }
+    HANDLE client = INVALID_HANDLE_VALUE;
+    bool ok = true;
+    if (connect) {
+        client = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        if (client == INVALID_HANDLE_VALUE) return false;
+        dfgt::ipc::control::Request request{};
+        request.sequence = 1;
+        request.command = dfgt::ipc::control::Command::GetStatus;
+        dfgt::ipc::control::Response reply{};
+        DWORD bytes{};
+        ok = WriteFile(client, &request, sizeof(request), &bytes, nullptr) &&
+            bytes == sizeof(request) &&
+            ReadFile(client, &reply, sizeof(reply), &bytes, nullptr) &&
+            bytes == sizeof(reply) && reply.sequence == 1 && reply.result == S_OK &&
+            reply.status.controlClientConnected == 1;
+    }
+    // Keep an idle peer open through join. The CTest timeout also guards
+    // against a regression to synchronous connect or read.
+    worker.request_stop();
+    worker.join();
+    if (connect) CloseHandle(client);
+    return ok && !state.controlClientConnected && !state.device.openCalls;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--dispatch")
         return RunDispatch(4096) ? 0 : 1;
+    if (!ControlShutdown(false) || !ControlShutdown(true)) {
+        std::cerr << "Control server shutdown failed\n";
+        return 10;
+    }
     if (!RunDispatch(128)) return 8;
     // An idle connection may outlive the old lease; a fresh force request
     // gets a fresh dispatch budget, not the expired idle timestamp.

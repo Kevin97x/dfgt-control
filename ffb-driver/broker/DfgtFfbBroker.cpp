@@ -9,8 +9,8 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
-#include <mutex>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <thread>
@@ -1207,15 +1207,28 @@ HRESULT ProcessControlRequest(
     return result;
 }
 
+template<class State>
 void RunControlServer(
-    BrokerState& state,
+    State& state,
     SECURITY_ATTRIBUTES security,
     bool diagnostics,
-    std::stop_token stop) {
+    std::stop_token stop,
+    const wchar_t* name = dfgt::ipc::ControlPipeName) {
+    const auto shutdown = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!shutdown) {
+        std::wcerr << L"Control shutdown event failed: " << GetLastError() << L"\n";
+        return;
+    }
+    const auto stopping = [&]() noexcept -> DWORD {
+        return stop.stop_requested() ? ERROR_OPERATION_ABORTED : ERROR_SUCCESS;
+    };
+    // Destroy the callback before its event, even during concurrent stop.
+    const std::unique_ptr<void, decltype(&CloseHandle)> event(shutdown, CloseHandle);
+    std::stop_callback wake(stop, [shutdown]() noexcept { SetEvent(shutdown); });
     while (!stop.stop_requested()) {
         const auto pipe = CreateNamedPipeW(
-            dfgt::ipc::ControlPipeName,
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            name,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
                 PIPE_REJECT_REMOTE_CLIENTS,
             1,
@@ -1230,12 +1243,14 @@ void RunControlServer(
             return;
         }
 
-        const auto connected = ConnectNamedPipe(pipe, nullptr);
-        const auto error = connected ? ERROR_SUCCESS : GetLastError();
-        if (!connected && error != ERROR_PIPE_CONNECTED) {
+        dfgt::pipe::Operation operation;
+        const auto error = operation.Connect(pipe, shutdown);
+        if (error != ERROR_SUCCESS || stop.stop_requested()) {
             CloseHandle(pipe);
             if (stop.stop_requested()) return;
-            continue;
+            if (error == ERROR_NO_DATA || error == ERROR_BROKEN_PIPE) continue;
+            std::wcerr << L"Control connection failed: " << error << L"\n";
+            return;
         }
         {
             std::scoped_lock lock(state.mutex);
@@ -1244,14 +1259,8 @@ void RunControlServer(
 
         for (;;) {
             dfgt::ipc::control::Request request{};
-            DWORD bytesRead = 0;
-            if (!ReadFile(
-                    pipe,
-                    &request,
-                    sizeof(request),
-                    &bytesRead,
-                    nullptr) ||
-                bytesRead != sizeof(request)) {
+            if (operation.Transfer(pipe, false, &request, sizeof(request),
+                    stopping, INFINITE, shutdown) != ERROR_SUCCESS) {
                 break;
             }
             const auto result = ProcessControlRequest(request, state);
@@ -1259,14 +1268,8 @@ void RunControlServer(
             response.sequence = request.sequence;
             response.result = result;
             response.status = SnapshotStatus(state);
-            DWORD written = 0;
-            if (!WriteFile(
-                    pipe,
-                    &response,
-                    sizeof(response),
-                    &written,
-                    nullptr) ||
-                written != sizeof(response)) {
+            if (operation.Transfer(pipe, true, &response, sizeof(response),
+                    stopping, 1000, shutdown) != ERROR_SUCCESS) {
                 break;
             }
             if (diagnostics) {
@@ -1359,6 +1362,10 @@ int wmain(int argc, wchar_t** argv) {
             &security);
         if (pipe == INVALID_HANDLE_VALUE) {
             std::wcerr << L"CreateNamedPipeW failed: " << GetLastError() << L"\n";
+            if (controlThread.joinable()) {
+                controlThread.request_stop();
+                controlThread.join();
+            }
             LocalFree(descriptor);
             return 11;
         }
