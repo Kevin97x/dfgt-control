@@ -61,3 +61,7 @@ power disconnected and preserve logs, registration exports and recovery
 directories. Do not remove evidence to bypass ownership failures.
 Review partial installations separately. Hosted worker tests use a
 synthetic version transition and cannot qualify a real version downgrade.
+
+## Current scope decision
+
+Version rollback and automatic runtime snapshots are being removed from the planned installer. The recovery description above documents existing preview behavior, not a future requirement. Keep existing backups and migration evidence. The target is graphical install, upgrade, repair and uninstall with Windows Installed Apps integration, profile retention and clear errors. Do not treat the current preview as having completed this change.
