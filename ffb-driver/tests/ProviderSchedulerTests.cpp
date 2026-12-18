@@ -726,14 +726,15 @@ int main(int argc, char** argv) {
         GetCurrentProcessId()) > 0, "pipe name");
     const bool measure = argc == 2 && std::strcmp(argv[1], "--measure") == 0;
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_FAST_START", L"0") != 0, "fast start off");
+    const bool idle = argc == 2 && std::strcmp(argv[1], "--active-idle") == 0;
     const bool precise = argc == 2 && std::strcmp(argv[1], "--active-precise") == 0;
     const bool deadline = argc == 2 && std::strcmp(argv[1], "--active-deadline") == 0;
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_PRECISE_TICK", precise ? L"1" : L"0"), "tick");
     Check(SetEnvironmentVariableW(L"DFGT_TIMING_DEADLINE_TICK", deadline ? L"1" : L"0"), "deadline tick");
-    if (precise || deadline || (argc == 2 && std::strcmp(argv[1], "--active") == 0)) {
-        std::cout << "activeMode=" << (deadline ? "deadline" : precise ? "precise" : "relative")
+    if (idle || precise || deadline || (argc == 2 && std::strcmp(argv[1], "--active") == 0)) {
+        std::cout << "activeMode=" << (idle ? "idle" : deadline ? "deadline" : precise ? "precise" : "relative")
             << " processBits=" << sizeof(void*) * 8 << std::endl;
-        Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", precise ? L"1" : L"0"), "mode");
+        Check(SetEnvironmentVariableW(L"DFGT_TIMING_IDLE_SCHEDULER", (idle || precise) ? L"1" : L"0"), "mode");
         CustomCapacity(true);
         MeasureActive(0);
         MeasureActive(1);

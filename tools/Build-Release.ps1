@@ -90,6 +90,7 @@ if (-not $SkipTests) {
     & (Join-Path $driver 'tests\UninstallOwnership.Tests.ps1')
     & (Join-Path $driver 'tests\InstallPreflight.Tests.ps1')
     & (Join-Path $driver 'tests\SetupRecovery.Tests.ps1')
+    Invoke-Checked dotnet @('run', '--project', (Join-Path $driver 'tests\ProfileChecks\ProfileChecks.csproj'), '-c', 'Release')
     & (Join-Path $driver 'tests\LegacyBusDiagnostics.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyPackageExport.Tests.ps1')
     & (Join-Path $driver 'tests\LegacyRecoveryPlan.Tests.ps1')
@@ -177,11 +178,14 @@ foreach ($script in $publicScripts) {
 }
 Copy-Item -LiteralPath @(
     (Join-Path $root 'README.md'),
+    (Join-Path $root 'CHANGELOG.md'),
     (Join-Path $root 'LICENSE'),
     (Join-Path $root 'SECURITY.md')
 ) -Destination $stage
 Copy-Item -LiteralPath @(
     (Join-Path $root 'docs\MIGRATION.md'),
+    (Join-Path $root 'docs\SETUP.md'),
+    (Join-Path $root 'docs\FFB-QUALIFICATION.md'),
     (Join-Path $root 'docs\ARCHITECTURE.md'),
     (Join-Path $root 'docs\PERFORMANCE.md')
 ) -Destination (Join-Path $stage 'docs')
@@ -226,6 +230,8 @@ $hash = Get-FileHash -LiteralPath $zip -Algorithm SHA256
     $checksum,
     "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($zip))`n",
     [Text.UTF8Encoding]::new($false))
+
+& (Join-Path $PSScriptRoot 'Test-ReleaseArchive.ps1') -Archive $zip -Stage $stage
 
 [pscustomobject]@{
     version = $Version

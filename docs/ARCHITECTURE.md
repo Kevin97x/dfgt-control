@@ -238,3 +238,26 @@ A timed-out stop is not evidence that the broker or motor stopped.
 The production HID path and experimental output mode remain unchanged.
 This bounds the request for cancellation, not completion of all
 Windows I/O; no independent physical stop guarantee. CI pending.
+
+### Alpha 4 review boundaries
+
+The control server waits on its overlapped event and a manual-reset
+shutdown event. Idle reads do not poll. A pending response waits up
+to one second before cancellation. The main thread requests stop and
+joins the control worker before releasing the pipe security descriptor
+on endpoint creation failure. No lock is held for a control-pipe wait.
+Neither cancellation drain nor an ongoing synchronous device operation
+has a hard completion bound.
+
+The optional editor monitor reads WinMM only while expanded and the
+window is active. It never writes HID, calls the broker, changes the
+axis map, or creates an effect. It rejects missing or ambiguous identity
+and out-of-range data. This preview is distinct from DirectInput
+qualification. The user must explicitly request agent startup when
+it is stopped. Normal Windows logon registration is unchanged.
+
+The editor validates the profile schema and limits before presenting
+or committing a document. Invalid input disables edits for that session.
+Successful replacement preserves the previous document. Profile content
+is never staged by the setup worker. See [setup](SETUP.md) for elevated
+operation boundaries and recovery limitations.

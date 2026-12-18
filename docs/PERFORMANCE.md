@@ -663,3 +663,30 @@ timing is indicative only. Do not promote this scheduler. Retain the
 test-only mode for reproducibility but remove repeated automatic
 performance runs from ordinary builds. Further work prioritizes
 compatibility and product integration over speculative scheduling.
+
+### Active comparison with idle gating, 2026-12-18
+
+Local MSVC 2022 x64 Release after 31a27e2. Three pairs of
+`DfgtProviderIntegrationTests.exe --active` and `--active-idle` with
+the second pair reversed. Same normal restart logic, relative 2 ms
+wait and private pipe. Two-second ramp, three conditions, with and
+without Sleep(1) before ACK. Ranges of individual run percentiles,
+not pooled samples. CPU time resolution gave 0 or 15.625 ms.
+
+| Idle gate | Injected wait | Gap p95 ms | Gap p99 ms | Worst ms | Process cycles M |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Off | None | 15.712–15.825 | 20.910–22.635 | 27.786 | 45.36–46.61 |
+| On | None | 15.717–15.787 | 20.593–22.664 | 30.187 | 45.16–46.93 |
+| Off | Sleep(1) | 22.839–27.830 | 27.913–34.852 | 36.010 | 29.48–31.73 |
+| On | Sleep(1) | 22.965–27.925 | 27.925–29.553 | 35.096 | 29.99–31.38 |
+
+All status query p95 values were at most 1 us, p99 at most 2 us,
+worst 52 us. Undelayed ramp runs predicted 201–211 adjacent identical
+constant byte sequences over 214–224 intervals. No HID traffic was
+captured. The prediction omits physical state and profile transforms.
+Do not enable output suppression or change the shipping timer from this.
+
+Three `DfgtBrokerSessionFaultTests.exe --dispatch` runs each sampled
+4096 private round trips (10 MHz QPC). Per-run p50 was 14.7–14.8 us,
+p95 18.9–20.4 us, p99 28.1–29.3 us, worst 125.2 us. These exclude
+HID and real input. End-to-end game latency is still unknown.

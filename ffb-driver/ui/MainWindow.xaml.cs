@@ -2,7 +2,6 @@ using Microsoft.Win32;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -22,7 +21,10 @@ public partial class MainWindow : Window
     };
     private ProfileDocument document = new();
     private bool loading;
-    private bool agentStartAttempted;
+    private bool? lastAgentState;
+    private readonly InputPreview preview = new();
+    private readonly DispatcherTimer sampleTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private AxisSample? lastSample;
 
     public MainWindow()
     {
@@ -32,6 +34,45 @@ public partial class MainWindow : Window
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         timer.Tick += (_, _) => RefreshAgentStatus();
         timer.Start();
+        sampleTimer.Tick += (_, _) => DisplayInput(preview.Read());
+        Activated += PreviewChanged;
+        Deactivated += PreviewChanged;
+        Closed += (_, _) => { timer.Stop(); sampleTimer.Stop(); };
+    }
+
+    private void PreviewChanged(object? sender, EventArgs e)
+    {
+        if (!IsLoaded) return;
+        sampleTimer.IsEnabled = Preview.IsExpanded && IsActive;
+        DisplayInput(null);
+    }
+
+    private void DisplayInput(AxisSample? sample)
+    {
+        var status = !sampleTimer.IsEnabled ? "Paused" : sample.HasValue
+            ? "Native DFGT · WinMM input" : "Waiting for one matching native WinMM device";
+        if (sample == lastSample && InputState.Text == status) return;
+        lastSample = sample;
+        InputState.Text = status;
+        Wheel.Visibility = Gas.Visibility = Brake.Visibility = sample.HasValue
+            ? Visibility.Visible : Visibility.Hidden;
+        WheelText.Text = "Steering";
+        GasText.Text = "Accelerator";
+        BrakeText.Text = "Brake";
+        if (sample is not { } axes) return;
+        Wheel.Value = axes.Steering;
+        Gas.Value = axes.Accelerator;
+        Brake.Value = axes.Brake;
+        WheelText.Text = $"Steering  {axes.Steering:+0;-0;0}%";
+        GasText.Text = $"Accelerator  {axes.Accelerator}%";
+        BrakeText.Text = $"Brake  {axes.Brake}%";
+    }
+
+    private static bool AgentRunning()
+    {
+        var processes = Process.GetProcessesByName("DfgtAgent");
+        foreach (var process in processes) process.Dispose();
+        return processes.Length != 0;
     }
 
     private void LoadProfiles()
@@ -39,27 +80,21 @@ public partial class MainWindow : Window
         try
         {
             document = JsonSerializer.Deserialize<ProfileDocument>(
-                File.ReadAllText(profilePath), jsonOptions) ?? new();
+                File.ReadAllText(profilePath), jsonOptions) ?? throw new InvalidDataException();
+            document.Validate();
         }
-        catch
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            try
-            {
-                if (File.Exists(profilePath))
-                {
-                    var quarantined = profilePath +
-                        $".invalid-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json";
-                    File.Move(profilePath, quarantined);
-                }
-            }
-            catch
-            {
-                // Keep the invalid file untouched if it cannot be preserved.
-            }
-            document = new();
+            document = new ProfileDocument { Profiles = [Profile.Desktop()] };
         }
-        if (document.Profiles.Count == 0)
-            document.Profiles.Add(Profile.Desktop());
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            // A read failure is not permission to move or replace a user's profiles.
+            SaveStatus.Text = "Profiles could not be loaded. Editing is disabled. Check access, schema and limits.";
+            AddButton.IsEnabled = SaveActions.IsEnabled = Editor.IsEnabled = false;
+            StartAgent.IsEnabled = false;
+            return;
+        }
         // Recognize the original built-in display name without modifying IDs,
         // settings or custom profile names. Persist only on explicit Save.
         foreach (var profile in document.Profiles)
@@ -71,31 +106,36 @@ public partial class MainWindow : Window
 
     private void RefreshAgentStatus()
     {
-        var running = Process.GetProcessesByName("DfgtAgent").Length != 0;
-        if (!running && !agentStartAttempted)
+        var running = AgentRunning();
+        StartAgent.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        if (lastAgentState == running) return;
+        lastAgentState = running;
+        AgentStatus.Text = running ? "Agent running" : "Agent stopped";
+        AgentDot.Fill = running ? (Brush)FindResource("AccentBrush") : Brushes.LightCoral;
+    }
+
+    private void StartAgent_Click(object sender, RoutedEventArgs e)
+    {
+        if (!AgentRunning() && MessageBox.Show(this,
+                "The agent may start a broker and attach the wheel. Do not restart after a fault or uncertain stop. Continue?",
+                "Start tray agent", MessageBoxButton.YesNo, MessageBoxImage.Warning,
+                MessageBoxResult.No) == MessageBoxResult.Yes)
         {
-            agentStartAttempted = true;
-            var agent = Path.Combine(AppContext.BaseDirectory, "DfgtAgent.exe");
-            if (File.Exists(agent))
+            try
             {
-                try
+                var agent = Path.Combine(AppContext.BaseDirectory, "DfgtAgent.exe");
+                using var launched = Process.Start(new ProcessStartInfo(agent)
                 {
-                    Process.Start(new ProcessStartInfo(agent)
-                    {
-                        UseShellExecute = false,
-                        WorkingDirectory = AppContext.BaseDirectory
-                    });
-                }
-                catch
-                {
-                    // Status remains red; installation may be incomplete.
-                }
-                running = Process.GetProcessesByName("DfgtAgent").Length != 0;
+                    UseShellExecute = false,
+                    WorkingDirectory = AppContext.BaseDirectory
+                });
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                SaveStatus.Text = "Agent could not start. " + ex.Message;
             }
         }
-        AgentStatus.Text = running ? "Agent running" : "Agent stopped";
-        AgentDot.Fill = new SolidColorBrush(
-            (Color)ColorConverter.ConvertFromString(running ? "#35D6A0" : "#E96868"));
+        RefreshAgentStatus();
     }
 
     private Profile? Selected => ProfilesList.SelectedItem as Profile;
@@ -135,16 +175,25 @@ public partial class MainWindow : Window
     {
         if (Selected is not { } profile) return;
         CopyEditorTo(profile);
-        Directory.CreateDirectory(Path.GetDirectoryName(profilePath)!);
-        var temporary = profilePath + ".ui.tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(document, jsonOptions));
-        File.Move(temporary, profilePath, true);
-        ProfilesList.Items.Refresh();
-        SaveStatus.Text = "Saved · the agent will apply the profile automatically";
+        try
+        {
+            document.Save(profilePath, jsonOptions);
+            ProfilesList.Items.Refresh();
+            SaveStatus.Text = "Saved · application may wait for active effects to stop";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            SaveStatus.Text = "Save failed. " + ex.Message;
+        }
     }
 
     private void AddProfile_OnClick(object sender, RoutedEventArgs e)
     {
+        if (document.Profiles.Count >= 256)
+        {
+            SaveStatus.Text = "The maximum is 256 profiles.";
+            return;
+        }
         if (Selected is { } current) CopyEditorTo(current);
         var profile = Profile.NewGame();
         document.Profiles.Add(profile);
@@ -158,7 +207,7 @@ public partial class MainWindow : Window
         document.Profiles.Remove(profile);
         ProfilesList.Items.Refresh();
         ProfilesList.SelectedIndex = 0;
-        SaveStatus.Text = "Select Save and apply to confirm";
+        SaveStatus.Text = "Select Save profile to confirm";
     }
 
     private void BrowseExecutable_OnClick(object sender, RoutedEventArgs e)
@@ -201,32 +250,4 @@ public partial class MainWindow : Window
         FrictionValue.Text = $"{(int)Friction.Value}%";
         PeriodicValue.Text = $"{(int)Periodic.Value}%";
     }
-}
-
-public sealed class ProfileDocument
-{
-    public int SchemaVersion { get; set; } = 1;
-    public List<Profile> Profiles { get; set; } = [];
-}
-
-public sealed class Profile
-{
-    public string Id { get; set; } = "";
-    public string Name { get; set; } = "";
-    public string ExecutablePath { get; set; } = "";
-    public int RangeDegrees { get; set; } = 900;
-    public int OverallGain { get; set; } = 10000;
-    public int BoundaryForce { get; set; } = 3000;
-    public int SpringGain { get; set; } = 10000;
-    public int DamperGain { get; set; } = 10000;
-    public int FrictionGain { get; set; } = 10000;
-    public int PeriodicGain { get; set; } = 10000;
-
-    public static Profile Desktop() => new() { Id = "desktop", Name = "Desktop" };
-    public static Profile NewGame() => new()
-    {
-        Id = $"game-{Guid.NewGuid():N}"[..21],
-        Name = "New game",
-        RangeDegrees = 540
-    };
 }

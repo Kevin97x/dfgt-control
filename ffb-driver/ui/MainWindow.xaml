@@ -32,7 +32,9 @@
           <Ellipse x:Name="AgentDot" Width="9" Height="9" Fill="#66717E"
                    Margin="0,0,9,0" VerticalAlignment="Center"/>
           <TextBlock x:Name="AgentStatus" Text="Checking agent…"
-                     FontWeight="SemiBold"/>
+                     FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Button Name="StartAgent" Click="StartAgent_Click" Content="Start agent" Margin="12,0,0,0"
+                  ToolTip="Starts the tray agent and may connect the wheel"/>
         </StackPanel>
       </Border>
     </Grid>
@@ -60,7 +62,7 @@
                    Foreground="{StaticResource InkBrush}"
                    DisplayMemberPath="Name"
                    SelectionChanged="ProfilesList_OnSelectionChanged"/>
-          <Button Grid.Row="4" Content="+ New profile"
+          <Button x:Name="AddButton" Grid.Row="4" Content="+ New profile"
                   Click="AddProfile_OnClick"/>
         </Grid>
       </Border>
@@ -69,10 +71,32 @@
               CornerRadius="10" Padding="24">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="Editor">
+            <Expander Header="Input monitor  ·  experimental" Foreground="{StaticResource InkBrush}"
+                      Margin="0,0,0,18" x:Name="Preview" Expanded="PreviewChanged" Collapsed="PreviewChanged">
+              <Border Background="{StaticResource RaisedBrush}" CornerRadius="8" Padding="14" Margin="0,10,0,0">
+                <StackPanel>
+                  <TextBlock Name="InputState" Text="Paused" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"/>
+                  <TextBlock Name="WheelText" Text="Steering" Margin="0,10,0,4"/>
+                  <ProgressBar Name="Wheel" Minimum="-100" Maximum="100" Height="7" Foreground="{StaticResource AccentBrush}"/>
+                  <UniformGrid Columns="2" Margin="0,10,0,0">
+                    <StackPanel Margin="0,0,8,0">
+                      <TextBlock Name="GasText" Text="Accelerator"/>
+                      <ProgressBar Name="Gas" Height="7" Margin="0,4,0,0" Foreground="{StaticResource AccentBrush}"/>
+                    </StackPanel>
+                    <StackPanel Margin="8,0,0,0">
+                      <TextBlock Name="BrakeText" Text="Brake"/>
+                      <ProgressBar Name="Brake" Height="7" Margin="0,4,0,0" Foreground="#F6AC74"/>
+                    </StackPanel>
+                  </UniformGrid>
+                  <TextBlock Text="Check center and released pedals after warmup. This view does not change calibration."
+                             TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{StaticResource MutedBrush}"/>
+                </StackPanel>
+              </Border>
+            </Expander>
             <TextBlock Text="PROFILE SETTINGS" FontSize="12" FontWeight="Bold"
                        Foreground="{StaticResource MutedBrush}"/>
             <TextBlock Text="Name" Margin="0,18,0,6"/>
-            <TextBox x:Name="ProfileName"/>
+            <TextBox x:Name="ProfileName" MaxLength="128"/>
             <TextBlock Text="Game executable (empty = desktop)"
                        Margin="0,15,0,6"/>
             <DockPanel>
@@ -144,12 +168,13 @@
     </Grid>
 
     <Grid Grid.Row="4">
-      <TextBlock x:Name="SaveStatus" Foreground="{StaticResource MutedBrush}"
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="SaveStatus" TextWrapping="Wrap" Margin="0,0,12,0" Foreground="{StaticResource MutedBrush}"
                  VerticalAlignment="Center"/>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <StackPanel x:Name="SaveActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
         <Button Content="Delete" Background="#343D47" Foreground="{StaticResource InkBrush}"
                 Margin="0,0,10,0" Click="DeleteProfile_OnClick"/>
-        <Button Content="Save and apply" Click="Save_OnClick"/>
+        <Button Content="Save profile" Click="Save_OnClick"/>
       </StackPanel>
     </Grid>
   </Grid>

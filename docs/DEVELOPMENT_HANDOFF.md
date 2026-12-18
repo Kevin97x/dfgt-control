@@ -460,3 +460,22 @@ Windows PowerShell refused the fixture script under its execution policy.
 No policy changes. No local UI, elevation, installation or registry tests.
 The hosted-only lifecycle extension and real release packaging await CI.
 Do not promote this preview on the strength of the synthetic checks.
+
+## 21. Diagnostics, profile integrity and package checks
+
+On review/alpha4-diagnostics above 31a27e2, the x64 active comparison
+found no compelling scheduling improvement (PERFORMANCE.md). The five
+targeted provider, raw statistics, input policy and report cache CTests
+passed on both architectures. Dotnet Release build of the editor and
+dotnet run --project ffb-driver/tests/ProfileChecks -c Release passed.
+No live preview, hardware or game test was performed. The explicit
+agent start in the editor is intentional. See CHANGELOG.md.
+
+Build-Release.ps1 -Version 0.1.0-alpha.4.review2 -BuildSetup -SkipTests
+was used only for local packaging after separate regressions, keeping
+registry and installation tests off the reference PC. ZIP verification
+and setup self-checks passed. A first attempt lacked NuGet audit access.
+After a cached NU1900 warning, fresh audited restores with warnings as
+errors passed for editor, setup and ProfileChecks. Synthetic checks
+rejected a bad ZIP checksum and an extra traversal entry. Only the new
+diagnostics branch is approved for hosted CI. Preserve draft #39.

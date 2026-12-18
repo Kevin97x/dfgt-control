@@ -153,3 +153,13 @@ compatibility claim. Both captures report no effect creation/start;
 the supplied current x64 broker log confirms successful open, two
 stops, close, zero constants and clean disconnect. Current x86 broker
 log not yet supplied. No force fidelity measured.
+
+### Owner clarification and preview limits, 2026-12-18
+
+The owner identified button 11 as the pre-existing physical defect.
+Keep the original masks, strict qualification and unresolved initial
+or neutral observations. The new read-only preview uses the recorded
+inbox WinMM X/Y/Z mapping, checks native identity and three 0–65535
+axes, and applies no correction or calibration offset. It has only been
+tested with synthetic axis values. WinMM identification and correspondence
+to physical controls require an approved motor-off check.
