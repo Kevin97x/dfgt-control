@@ -19,6 +19,7 @@ internal static class Bundle
         "bin/x64/DfgtDirectInputFfb.dll", "bin/x86/DfgtDirectInputFfb.dll",
         "bin/x64/DfgtFfbBroker.exe", "bin/x64/DfgtAgent.exe", "bin/x64/DfgtControl.exe",
         "scripts/InstallPreflight.ps1", "scripts/UninstallOwnership.ps1",
+        "scripts/MaintenanceSafety.ps1",
         "scripts/Install-DfgtFfb.ps1", "scripts/Uninstall-DfgtFfb.ps1"
     ];
 
@@ -40,6 +41,15 @@ internal static class Bundle
             if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(entry.GetProperty("sha256").GetString(),
                     StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Embedded file failed verification: {name}");
+        }
+        foreach (var (resource, name) in new[] { ("worker", "Maintenance.ps1"), ("Recovery.ps1", "Recovery.ps1") })
+        {
+            var entry = root.GetProperty("setupFiles").EnumerateArray().Single(
+                f => f.GetProperty("path").GetString() == name);
+            using var stream = Read(resource);
+            if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(entry.GetProperty("sha256").GetString(),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Embedded setup file failed verification: {name}");
         }
         var version = root.GetProperty("version").GetString() ?? "";
         if (!Valid(version)) throw new InvalidDataException("Invalid package version.");
@@ -67,7 +77,7 @@ internal static class Bundle
         if (b.Length == 1) return true;
         // Only advance within an explicitly numbered preview channel.
         var oldTag = Regex.Match(a[1], @"\A(alpha|beta|rc)\.?([0-9]+)\z");
-        var newTag = Regex.Match(b[1], @"\A(alpha|beta|rc)\.?([0-9]+)\z");
+        var newTag = Regex.Match(b[1], @"\A(alpha|beta|rc)\.?([0-9]+)(?:\.review[0-9]+)?\z");
         return oldTag.Success && newTag.Success && oldTag.Groups[1].Value == newTag.Groups[1].Value &&
             uint.TryParse(oldTag.Groups[2].Value, out var from) &&
             uint.TryParse(newTag.Groups[2].Value, out var to) && to > from;
@@ -117,9 +127,17 @@ internal static class Bundle
             var error = process.StandardError.ReadToEndAsync();
             var outputText = process.StandardOutput.ReadToEndAsync();
             await process.WaitForExitAsync();
-            await outputText;
+            var stdout = await outputText;
             var reason = (await error).Trim();
-            if (process.ExitCode != 0) throw new IOException(reason.Length > 0 ? reason : "Maintenance failed. Inspect the installation and recovery folder.");
+            // Program Files is already checked above and is administrator-writable only.
+            var logPath = Path.Combine(ProgramFiles, "DfgtSetup-" + Guid.NewGuid().ToString("N") + ".log");
+            using (var log = new StreamWriter(new FileStream(logPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read)))
+            {
+                await log.WriteLineAsync($"{DateTimeOffset.UtcNow:O} {task} exit={process.ExitCode}");
+                await log.WriteLineAsync(stdout);
+                await log.WriteLineAsync(reason);
+            }
+            if (process.ExitCode != 0) throw new IOException($"Maintenance failed. Log: {logPath}\n{reason}");
         }
         finally
         {
@@ -196,6 +214,7 @@ public partial class SetupWindow : Window
                     && !Bundle.Choices("0.5.0", "0.4.0").Contains(TaskKind.Upgrade)
                     && !Bundle.Choices("damaged", "0.4.0").Contains(TaskKind.Upgrade)
                     && Bundle.Choices("0.1.0-alpha.3", "0.1.0-alpha.4").Contains(TaskKind.Upgrade)
+                    && Bundle.Choices("0.1.0-alpha.3", "0.1.0-alpha.4.review2").Contains(TaskKind.Upgrade)
                     && !Bundle.Choices("0.1.0-alpha.10", "0.1.0-alpha.4").Contains(TaskKind.Upgrade)
                     && Bundle.Choices("unversioned", "0.4.0").Contains(TaskKind.Upgrade)
                     ? 0 : 1;

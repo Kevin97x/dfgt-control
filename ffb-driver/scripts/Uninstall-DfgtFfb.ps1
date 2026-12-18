@@ -31,10 +31,8 @@ $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 if ($RestoreRegistryBackup) {
     throw 'Automatic registry import is not supported. Use an independently verified recovery procedure.'
 }
-if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
-        Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
-    throw 'Disconnect the DFGT USB and power before uninstalling.'
-}
+. (Join-Path $PSScriptRoot 'MaintenanceSafety.ps1')
+Assert-DfgtMaintenanceSafe
 . (Join-Path $PSScriptRoot 'UninstallOwnership.ps1')
 $ownedFiles = @(Get-VerifiedDfgtOwnedFiles -InstallRoot $resolvedInstallRoot -Manifest $manifest -Account $identity.Name)
 
@@ -102,19 +100,7 @@ function Remove-OwnedForceFeedbackRoot {
 
 $removed = $false
 if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB stack')) {
-    if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
-            Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
-        throw 'The DFGT was reconnected; stopping uninstall.'
-    }
-    Get-CimInstance Win32_Process |
-        Where-Object {
-            $_.Name -in @('DfgtFfbBroker.exe', 'DfgtAgent.exe', 'DfgtControl.exe') -and
-            $_.ExecutablePath -and
-            [IO.Path]::GetFullPath($_.ExecutablePath).StartsWith(
-                $resolvedInstallRoot + '\',
-                [StringComparison]::OrdinalIgnoreCase)
-        } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Assert-DfgtMaintenanceSafe
 
     if (Test-Path -LiteralPath $runKey) {
         foreach ($runName in $ownedRunNames) {

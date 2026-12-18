@@ -17,6 +17,38 @@ precedence over speed of delivery. Avoid speculative features, unnecessary
 abstractions, and a long series of tiny commits. Prioritize a working,
 validated milestone, not endless lab prototypes.
 
+## Personal-use scope and acceptance criteria
+
+The primary target is Kevin's own DFGT and Windows 11 PC, not an enterprise
+or commercial driver platform. Professional engineering quality is mandatory;
+unnecessary engineering complexity is not. Prefer idiomatic C++, C# and
+PowerShell, RAII, explicit ownership, modular interfaces, deterministic cleanup,
+strict error handling and minimal justified dependencies. Avoid arbitrary sleeps,
+benchmark shortcuts, duplicated logic and speculative frameworks.
+
+A responsive graphical configuration application and graphical installer AND
+uninstaller are mandatory. Retain the existing WPF architecture unless a
+replacement has a demonstrated benefit. Require install, upgrade, repair,
+removal, practical rollback, UAC, Windows Installed Apps registration, progress,
+clear errors, persistent maintenance logs, integrity checks and profile retention.
+Normal use must not require manual PowerShell. These are requirements, not claims
+that all features already work. Reject connected C294/C29A devices and active
+runtime processes during maintenance; never forcibly terminate them as a shortcut.
+
+Prioritize measured input and FFB latency, jitter, CPU and memory efficiency.
+Use reproducible baselines and median/p95/p99 where meaningful; compare with
+legacy Logitech software only when safe and feasible. Keep diagnostics and
+experimental optimizations opt-in until validated. Never trade safety or
+correctness for latency. Avoid generic transaction frameworks, speculative
+hardware support and public release infrastructure without a concrete need.
+
+Roadmap: focused installer hardening and practical recovery; approved physical
+FFB validation; actual owner game compatibility; measured performance tuning;
+code review and regression tests; stable personal-use build. Completion requires
+reliable input and FFB, tested games, measured performance, secure Windows
+configuration, graphical maintenance, preserved profiles and no known critical
+safety or stability defects. Existing hardware approval gates remain mandatory.
+
 ## Read before working
 
 Read docs/DEVELOPMENT_HANDOFF.md for current status and next tasks, then
@@ -31,7 +63,7 @@ discrepancies. PR #39 contains the detailed dated evidence.
 
 Repository: Kevin97x/dfgt-control. Active draft PR #39 into develop from
 fix/broker-failsafe-hardening. Work only in the selected review workspace;
-the original checkout and installed Alpha 2 must remain untouched. Review
+the original checkout and installed reference build must remain untouched. Review
 checkout may be detached. Inspect git status, HEAD, worktrees, remote and
 branch tip before modifying anything. Do not discard local changes, reset
 hard, clean untracked files, force push, or silently change branches.

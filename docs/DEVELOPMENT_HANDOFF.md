@@ -7,6 +7,18 @@ For exact historical evidence, use docs/PERFORMANCE.md,
 docs/broker-failsafe-validation.md, Git history and
 [PR #39](https://github.com/Kevin97x/dfgt-control/pull/39).
 
+## Current direction (2026-12-18)
+
+The owner has narrowed the scope to a robust personal-use build, retaining
+professional code quality, measured low latency, hardware safety and graphical
+installation/removal. See AGENTS.md for mandatory acceptance criteria. The
+current local review branch is review/alpha4-practical-hardening, based on
+3d9cac4be083addca0e1cbde03600a61bec3c943. Alpha 3 is the installed reference;
+Alpha 4 no-force input monitoring was validated by the owner, but powered FFB,
+actual rollback and game compatibility remain unverified. Keep motor power
+disconnected. Do not install or publish without separate approval. The older
+snapshot below is historical, not the current workspace state.
+
 ## 1. Starting point
 
 - Repository Kevin97x/dfgt-control; default public branch main; integration

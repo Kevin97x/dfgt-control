@@ -17,10 +17,8 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 if (-not [Environment]::Is64BitProcess -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
     throw 'Use 64-bit PowerShell on x64 Windows.'
 }
-if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
-        Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
-    throw 'Disconnect the DFGT from USB and power before installing or repairing.'
-}
+. (Join-Path $PSScriptRoot 'MaintenanceSafety.ps1')
+Assert-DfgtMaintenanceSafe
 
 . (Join-Path $PSScriptRoot 'InstallPreflight.ps1')
 . (Join-Path $PSScriptRoot 'UninstallOwnership.ps1')
@@ -153,10 +151,7 @@ $installedUi = Join-Path $bin64 'DfgtControl.exe'
 
 $changed = $false
 if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and registry')) {
-    if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
-            Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_C29A\\').Count -gt 0) {
-        throw 'The DFGT was reconnected; stopping installation.'
-    }
+    Assert-DfgtMaintenanceSafe
     New-Item -ItemType Directory -Path $backup, $bin64, $bin32 -Force | Out-Null
 
     if (Test-Path -LiteralPath $oemRoot) {
@@ -266,10 +261,18 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
         }
     }
     $manifestJson = $manifest | ConvertTo-Json -Depth 6
-    [IO.File]::WriteAllText(
-        (Join-Path $InstallRoot 'install-manifest.json'),
-        $manifestJson,
-        [Text.UTF8Encoding]::new($false))
+    $manifestPath = Join-Path $InstallRoot 'install-manifest.json'
+    $temporaryManifest = Join-Path $InstallRoot ('.manifest-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporaryManifest, $manifestJson, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($manifestPath)) {
+            [IO.File]::Replace($temporaryManifest, $manifestPath, $null)
+        } else {
+            [IO.File]::Move($temporaryManifest, $manifestPath)
+        }
+    } finally {
+        if ([IO.File]::Exists($temporaryManifest)) { [IO.File]::Delete($temporaryManifest) }
+    }
     $changed = $true
 }
 

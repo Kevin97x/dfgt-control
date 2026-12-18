@@ -19,7 +19,7 @@ wheel on Microsoft's signed HID stack and implements DirectInput force feedback
 in user mode. No custom kernel driver, browser, telemetry or network service is
 used.
 
-> Experimental community project. Not affiliated with or endorsed by Logitech.
+> Personal-use development project with professional engineering standards. Not affiliated with or endorsed by Logitech.
 > Keep a backup and read the migration steps before removing legacy drivers.
 
 ## Features

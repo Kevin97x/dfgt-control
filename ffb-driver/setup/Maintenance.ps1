@@ -9,13 +9,8 @@ $history = Join-Path $env:ProgramFiles 'DfgtControl.Recovery'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator rights required.' }
-if (@(Get-PnpDevice -PresentOnly -ErrorAction Stop |
-    Where-Object InstanceId -match '^(USB|HID)\\VID_046D&PID_(C294|C29A)').Count) {
-    throw 'Disconnect the DFGT from USB and motor power.'
-}
-if (Get-Process -Name DfgtAgent,DfgtFfbBroker,DfgtControl -ErrorAction SilentlyContinue) {
-    throw 'Close the tray agent, broker and profile editor before maintenance.'
-}
+. (Join-Path $PSScriptRoot 'scripts\MaintenanceSafety.ps1')
+Assert-DfgtMaintenanceSafe
 . (Join-Path $PSScriptRoot 'scripts\InstallPreflight.ps1')
 . (Join-Path $PSScriptRoot 'scripts\UninstallOwnership.ps1')
 $package = @(Get-VerifiedReleaseRuntime -PackageRoot $PSScriptRoot)
