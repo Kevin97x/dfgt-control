@@ -121,7 +121,9 @@ internal static class Bundle
                 + ";" + Path.Combine(system, @"WindowsPowerShell\v1.0\Modules");
             start.Environment["PATH"] = system + ";" + Path.GetDirectoryName(system);
             start.Environment["ProgramFiles"] = ProgramFiles;
-            foreach (var arg in new[] {"-NoProfile", "-NonInteractive", "-File", Path.Combine(stage, "Maintenance.ps1"), "-Action", task.ToString()})
+            // Allow locally staged, verified scripts without changing persistent policy.
+            // MachinePolicy and UserPolicy retain precedence.
+            foreach (var arg in new[] {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", Path.Combine(stage, "Maintenance.ps1"), "-Action", task.ToString()})
                 start.ArgumentList.Add(arg);
             using var process = Process.Start(start) ?? throw new IOException("Cannot start Windows PowerShell.");
             var error = process.StandardError.ReadToEndAsync();
@@ -194,7 +196,7 @@ public partial class SetupWindow : Window
             using var child = Process.Start(start) ?? throw new IOException("Setup did not start.");
             await child.WaitForExitAsync();
             Status.Text = child.ExitCode == 0 ? $"{choice} completed. Keep power disconnected pending verification."
-                : "Setup stopped. Check the error and recovery files before retrying.";
+                : "Setup stopped. Check the error and setup log before retrying.";
         }
         catch (Exception ex) { Status.Text = ex.Message; }
         finally { busy = false; Exit.IsEnabled = true; }
