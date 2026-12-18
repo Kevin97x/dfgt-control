@@ -55,6 +55,18 @@ reliable input and FFB, tested games, measured performance, secure Windows
 configuration, graphical maintenance, preserved profiles and no known critical
 safety or stability defects. Existing hardware approval gates remain mandatory.
 
+## Feature completeness
+
+Do not ship half-finished features, placeholder controls, dead menu entries,
+stub implementations or unsupported promises. Finish each retained feature
+end to end, including error handling, UI integration, documentation and relevant
+regression tests. Remove abandoned features and their obsolete code, resources,
+tests and documentation together. Experimental work must remain isolated from
+normal use until validated. A green build alone is not feature acceptance.
+Incomplete development work may exist on the review branch but must not be
+presented as a finished personal-use build. Prefer fewer complete features
+and coherent milestones over a larger unfinished feature set.
+
 ## Read before working
 
 Read docs/DEVELOPMENT_HANDOFF.md for current status and next tasks, then
