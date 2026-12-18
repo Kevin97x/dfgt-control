@@ -491,3 +491,7 @@ After a cached NU1900 warning, fresh audited restores with warnings as
 errors passed for editor, setup and ProfileChecks. Synthetic checks
 rejected a bad ZIP checksum and an extra traversal entry. Only the new
 diagnostics branch is approved for hosted CI. Preserve draft #39.
+
+## Current scope decision — 2026-12-18
+
+Kevin explicitly removed version rollback, automatic version snapshots and general recovery frameworks from the personal-use installer scope. This supersedes earlier installer roadmap requirements, not historical test evidence or hardware safety gates. Keep existing backups untouched. Finish graphical install, upgrade, repair and uninstall, Windows Installed Apps registration, ownership/integrity checks, profile retention and clear failure logs. Remove rollback UI, implementation and dedicated tests together; retain lifecycle regression coverage. Prioritize physical FFB, actual games and measured performance after installer validation. Build #129 (cde8208) passed hosted Windows CI; live installation and physical FFB remain unverified.
