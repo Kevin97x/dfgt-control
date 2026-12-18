@@ -266,7 +266,8 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
     try {
         [IO.File]::WriteAllText($temporaryManifest, $manifestJson, [Text.UTF8Encoding]::new($false))
         if ([IO.File]::Exists($manifestPath)) {
-            [IO.File]::Replace($temporaryManifest, $manifestPath, $null)
+            # Preserve a real null string across PowerShell's .NET binder.
+            [IO.File]::Replace($temporaryManifest, $manifestPath, [NullString]::Value)
         } else {
             [IO.File]::Move($temporaryManifest, $manifestPath)
         }
