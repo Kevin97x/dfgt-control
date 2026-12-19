@@ -546,3 +546,21 @@ Editor Release and dotnet run --project ffb-driver/tests/ProfileChecks
 -c Release passed. Repeated the packaging command above with 0.1.1-rc.2.
 Setup verification and ZIP verification passed. This supersedes rc.1.
 Do not install an earlier candidate or assume physical qualification.
+
+Hosted build #137 at 2716898 passed 17 native tests per architecture,
+package verification and the disposable Windows lifecycle. On Kevin's
+Windows 11 PC, graphical upgrade from 0.1.0-ci, same-version repair,
+Installed Apps removal and fresh 0.1.1-rc.2 installation succeeded.
+USB and motor power remained disconnected. Installed hashes, Windows
+version, x86/x64 COM, OEM registration and autostart matched expectations.
+The profiles.json hash remained constant. The old broker survived agent
+exit, so the owner approved temporarily removing the verified autostart
+value and signed out. The new installer restored that value. A subsequent
+agent start with the wheel absent launched its own broker. Tray Exit
+closed both processes, verified independently. The owner observed Setup
+immediately showing Repair after installation. The setup follow-up
+provides a completion view. Local 0.1.1-rc.3 setup self-tests, embedded
+payload validation, archive checks and ProfileChecks passed. The native
+runtime hashes match rc.2. The rebuilt WPF editor executable has a new
+hash with unchanged editor source. Local maintenance acceptance applies
+to the installed rc.2. Both original upgrade registry exports remain.

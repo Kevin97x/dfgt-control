@@ -156,7 +156,7 @@ public partial class SetupWindow : Window
     public SetupWindow() : this(Bundle.Verify())
     {
         RefreshState();
-        Activated += (_, _) => { if (!busy) RefreshState(onlyIfChanged: true); };
+        Activated += (_, _) => { if (!busy && Completion.Visibility != Visibility.Visible) RefreshState(onlyIfChanged: true); };
     }
 
     SetupWindow(string package)
@@ -166,18 +166,20 @@ public partial class SetupWindow : Window
         Closing += (_, e) => e.Cancel = busy;
     }
 
-    void RefreshState(bool onlyIfChanged = false)
+    bool RefreshState(bool onlyIfChanged = false)
     {
         try
         {
             var current = Bundle.Installed();
             if (!onlyIfChanged || !Action.IsEnabled || displayed != current) ShowState(current);
+            return true;
         }
         catch (Exception ex)
         {
             Versions.Text = "Installed version unavailable";
             Apply.IsEnabled = Ready.IsEnabled = Action.IsEnabled = false;
             Status.Text = ex.Message;
+            return false;
         }
     }
 
@@ -185,10 +187,36 @@ public partial class SetupWindow : Window
     {
         displayed = current;
         Ready.IsChecked = false;
+        Apply.IsEnabled = false;
         Action.IsEnabled = Ready.IsEnabled = true;
         Versions.Text = $"Installed   {current ?? "None"}      •      Package   {version}      •      x64 Windows";
         Action.ItemsSource = Bundle.Choices(current, version);
         Action.SelectedIndex = 0;
+    }
+
+    void ShowCompletion(TaskKind choice)
+    {
+        CompletionTitle.Text = choice switch
+        {
+            TaskKind.Install => "Installation complete",
+            TaskKind.Upgrade => "Upgrade complete",
+            TaskKind.Repair => "Repair complete",
+            _ => "Removal complete"
+        };
+        Status.Text = "Keep the wheel disconnected pending verification.";
+        Maintenance.Visibility = Apply.Visibility = Visibility.Collapsed;
+        MoreActions.Visibility = Completion.Visibility = Visibility.Visible;
+        Exit.Content = "_Finish";
+        Exit.Focus();
+    }
+
+    void MoreActions_Click(object sender, RoutedEventArgs args)
+    {
+        Completion.Visibility = MoreActions.Visibility = Visibility.Collapsed;
+        Maintenance.Visibility = Apply.Visibility = Visibility.Visible;
+        Exit.Content = "_Close";
+        Status.Text = "Windows will request approval for system changes.";
+        RefreshState();
     }
 
     static bool CheckRefresh()
@@ -200,6 +228,10 @@ public partial class SetupWindow : Window
         window.ShowState(window.version);
         if (window.Action.SelectedItem is not TaskKind.Repair || window.Apply.IsEnabled ||
             !window.Versions.Text.StartsWith($"Installed   {window.version}") || window.Ready.IsChecked == true) return false;
+        window.ShowCompletion(TaskKind.Upgrade);
+        if (window.Completion.Visibility != Visibility.Visible || window.Apply.Visibility != Visibility.Collapsed ||
+            window.Maintenance.Visibility != Visibility.Collapsed || window.CompletionTitle.Text != "Upgrade complete")
+            return false;
         window.ShowState(null);
         return window.Action.SelectedItem is TaskKind.Install && window.Versions.Text.Contains("None");
     }
@@ -222,8 +254,9 @@ public partial class SetupWindow : Window
 
     async void Apply_Click(object sender, RoutedEventArgs args)
     {
-        if (busy || Ready.IsChecked != true || Action.SelectedItem is not TaskKind choice) return;
+        if (busy || Completion.Visibility == Visibility.Visible || Ready.IsChecked != true || Action.SelectedItem is not TaskKind choice) return;
         busy = true;
+        bool succeeded = false;
         Progress.Visibility = Visibility.Visible;
         Apply.IsEnabled = Action.IsEnabled = Ready.IsEnabled = Exit.IsEnabled = false;
         Status.Text = "Checking ownership and package integrity. Keep the wheel disconnected.";
@@ -238,8 +271,8 @@ public partial class SetupWindow : Window
             start.ArgumentList.Add(WindowsIdentity.GetCurrent().User!.Value);
             using var child = Process.Start(start) ?? throw new IOException("Setup did not start.");
             await child.WaitForExitAsync();
-            Status.Text = child.ExitCode == 0 ? $"{choice} completed. Keep power disconnected pending verification."
-                : "Setup stopped. Check the error and setup log before retrying.";
+            succeeded = child.ExitCode == 0;
+            if (!succeeded) Status.Text = "Setup stopped. Check the error and setup log before retrying.";
         }
         catch (Exception ex) { Status.Text = ex.Message; }
         finally
@@ -248,8 +281,11 @@ public partial class SetupWindow : Window
             busy = false;
             Exit.IsEnabled = true;
             Progress.Visibility = Visibility.Collapsed;
-            RefreshState();
-            if (Action.IsEnabled) Status.Text = result;
+            if (RefreshState())
+            {
+                if (succeeded) ShowCompletion(choice);
+                else Status.Text = result;
+            }
         }
     }
 

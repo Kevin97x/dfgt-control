@@ -42,7 +42,9 @@ alternative shell from a writable user folder for elevated execution.
 Repair refreshes a verified installation. Removal uses the existing
 ownership rules. Both refuse modified or extra files. User profiles
 remain under LocalAppData. Setup refreshes its installed version and actions
-after each attempt and clears confirmation. For repair use the matching
+after each attempt and clears confirmation. Successful operations show a
+completion screen. Select **Finish** to close Setup or **Maintenance
+options** to choose another action. For repair use the matching
 setup executable. For removal use Setup or **Settings > Apps > Installed
 apps > DFGT Control > Uninstall**. The latter runs an installed Windows
 PowerShell WPF launcher. Approve only as the installing account. Check
