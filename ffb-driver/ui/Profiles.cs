@@ -9,14 +9,27 @@ public sealed class ProfileDocument
     [JsonRequired] public int SchemaVersion { get; set; } = 1;
     [JsonRequired] public List<Profile> Profiles { get; set; } = [];
 
+    const int MaxBytes = 1024 * 1024;
+
+    internal static ProfileDocument Load(string path, JsonSerializerOptions options)
+    {
+        using var stream = File.OpenRead(path);
+        if (stream.Length > MaxBytes) throw new InvalidDataException("Profile file exceeds 1 MiB.");
+        var document = JsonSerializer.Deserialize<ProfileDocument>(stream, options) ?? throw new InvalidDataException();
+        document.Validate();
+        return document;
+    }
+
     internal void Save(string path, JsonSerializerOptions options)
     {
         Validate();
+        var data = JsonSerializer.SerializeToUtf8Bytes(this, options);
+        if (data.Length > MaxBytes) throw new InvalidDataException("Profile file exceeds 1 MiB.");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            JsonSerializer.Serialize(stream, this, options);
+            stream.Write(data);
             stream.Flush(true);
         }
         if (File.Exists(path)) File.Replace(temporary, path, path + ".previous");

@@ -79,9 +79,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            document = JsonSerializer.Deserialize<ProfileDocument>(
-                File.ReadAllText(profilePath), jsonOptions) ?? throw new InvalidDataException();
-            document.Validate();
+            document = ProfileDocument.Load(profilePath, jsonOptions);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

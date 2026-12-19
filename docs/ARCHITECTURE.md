@@ -146,7 +146,12 @@ report and preserves the first error.
 most 256 profiles. Each profile has a safe identifier, display name, optional
 absolute executable path, range of 40–900 degrees, overall/effect gains of
 0–10000 and boundary force of 0–5000. Saves use a temporary file followed by an
-atomic replacement.
+atomic replacement. Only the editor writes profiles. Both readers enforce
+a 1 MiB limit and case-insensitive ID uniqueness. The agent uses an
+in-memory desktop default only when the file is absent on first load.
+Unreadable or invalid startup data blocks automatic broker startup.
+Reload commits the complete document and its handle timestamp together.
+A failed reload keeps the last validated settings and timestamp.
 
 No profile or device information leaves the machine.
 

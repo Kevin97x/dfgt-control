@@ -12,7 +12,8 @@ docs/broker-failsafe-validation.md, Git history and
 Work on review/alpha4-practical-hardening follows f2bb04e (hosted #135).
 The owner confirmed graphical upgrade to 0.1.0-ci after the process-only
 execution policy fix. Preserve archives and profiles. The new candidate
-uses 0.1.1-rc.1 to order it above that CI build. Interactive UAC, repair,
+uses 0.1.1-rc.2 to order it above that CI build. Discard rc.1 as an
+installation candidate because it predates the agent profile fix. Interactive UAC, repair,
 Installed Apps removal and reinstallation of this candidate remain open.
 No version recovery feature is planned. See SETUP.md and FFB-QUALIFICATION.md.
 Agent-launched brokers now watch the original process handle. Test exit
@@ -525,3 +526,23 @@ Build-Release.ps1 -Version 0.1.1-rc.1 -BuildSetup -SkipTests packaged the
 separately tested binaries. Embedded checks, archive verification and
 sidecars passed. See PERFORMANCE.md for private-pipe measurements.
 Authorization extends to this review branch and hosted CI only.
+
+## Profile preservation and rc.2 (2026-12-19)
+
+Hosted build #136 at 0bfe6cf passed both 16-test suites, archive checks,
+legacy five-file upgrade, repair, Installed Apps metadata and launcher
+preview under Windows PowerShell, removal and both profile sentinels.
+The worker tests exclude interactive UAC and visible Settings integration.
+A local inert WPF progress check used fixed JSON with no maintenance.
+Read-only verification found an intact 0.1.0-ci installation.
+
+Follow-up review found that agent startup could move a profile after a
+transient read failure and overwrite it if quarantine failed. Removed
+agent writes. Invalid startup data blocks automatic launch, failed updates
+retain the previous in-memory document. Both readers enforce the 1 MiB
+limit and unique IDs. MSVC Release builds of DfgtAgent and
+DfgtAgentProfileTests and ctest -R agent-profile passed x64 and x86.
+Editor Release and dotnet run --project ffb-driver/tests/ProfileChecks
+-c Release passed. Repeated the packaging command above with 0.1.1-rc.2.
+Setup verification and ZIP verification passed. This supersedes rc.1.
+Do not install an earlier candidate or assume physical qualification.

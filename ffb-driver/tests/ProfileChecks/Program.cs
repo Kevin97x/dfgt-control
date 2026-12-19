@@ -15,12 +15,18 @@ try
     var original = Initial();
     original.Save(file, options);
     var baseline = File.ReadAllText(file);
-    JsonSerializer.Deserialize<ProfileDocument>(baseline, options)!.Validate();
+    Require(ProfileDocument.Load(file, options).Profiles.Count == 1, "Saved profile unavailable");
+    var large = Path.Combine(testDir.FullName, "large.json");
+    File.WriteAllText(large, baseline + new string(' ', 1024 * 1024));
+    try { ProfileDocument.Load(large, options); throw new Exception("Oversized input accepted"); }
+    catch (InvalidDataException) { }
     foreach (var mutate in new Action<ProfileDocument>[]
     {
         d => d.SchemaVersion++,
         d => d.Profiles.Clear(),
         d => d.Profiles.Add(Profile.Desktop()),
+        d => d.Profiles.Add(new Profile { Id = "DESKTOP", Name = "Duplicate" }),
+        d => d.Profiles[0].ExecutablePath = @"C:\" + new string('a', 1024 * 1024),
         d => d.Profiles.Add(null!),
         d => d.Profiles = null!,
         d => d.Profiles[0].Name = new string('x', 129),

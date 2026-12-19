@@ -56,6 +56,7 @@ Invoke-Checked cmake @(
     'DfgtDirectInputFfb',
     'DfgtFfbComSmoke',
     'DfgtProtocolTests',
+    'DfgtAgentProfileTests',
     'DfgtRawInputBaseline',
     'DfgtIpcLatencyBenchmark',
     'DfgtOverlappedPipeTests',

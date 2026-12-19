@@ -110,6 +110,14 @@ target_link_libraries(DfgtAgent PRIVATE
 set_target_properties(DfgtAgent PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
+add_executable(DfgtAgentProfileTests tests/AgentProfileTests.cpp agent/ProfileStore.cpp)
+target_compile_features(DfgtAgentProfileTests PRIVATE cxx_std_20)
+target_compile_definitions(DfgtAgentProfileTests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(DfgtAgentProfileTests PRIVATE /W4 /WX /permissive- /guard:cf)
+target_link_options(DfgtAgentProfileTests PRIVATE /guard:cf /DYNAMICBASE /NXCOMPAT)
+target_link_libraries(DfgtAgentProfileTests PRIVATE shell32 windowsapp)
+add_test(NAME agent-profile-preservation COMMAND DfgtAgentProfileTests)
+
 # Standalone read-only diagnostic; never started automatically with hardware.
 add_executable(DfgtRawInputBaseline tests/RawInputBaseline.cpp)
 target_compile_features(DfgtRawInputBaseline PRIVATE cxx_std_20)

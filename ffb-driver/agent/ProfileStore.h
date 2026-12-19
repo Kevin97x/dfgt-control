@@ -1,5 +1,6 @@
 #pragma once
 
+#include <windows.h>
 #include <string>
 #include <vector>
 
@@ -17,13 +18,12 @@ class ProfileStore final {
 public:
     ProfileStore();
 
-    bool Load(std::vector<ProfileModel>& profiles);
-    bool Save(const std::vector<ProfileModel>& profiles);
-    bool QuarantineInvalid();
+    explicit ProfileStore(const std::wstring& path) : path_(path) {}
+    bool Load(std::vector<ProfileModel>& profiles, FILETIME& modified, bool firstLoad) const;
     [[nodiscard]] const std::wstring& Path() const noexcept;
 
     static ProfileModel DesktopProfile();
-    static bool Validate(const ProfileModel& profile) noexcept;
+    static bool Validate(const ProfileModel& profile);
 
 private:
     std::wstring path_;

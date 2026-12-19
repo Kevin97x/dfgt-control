@@ -146,27 +146,11 @@ private:
     }
 
     bool InitialiseControl() {
-        if (!ReloadProfiles()) {
-            store_.QuarantineInvalid();
-            profiles_.push_back(
-                dfgt::agent::ProfileStore::DesktopProfile());
-            store_.Save(profiles_);
+        if (!store_.Load(profiles_, profileWriteTime_, true)) {
+            BlockAutomation(L"DFGT Control - cannot read profiles; startup blocked");
+            return false;
         }
         return ConnectDevice();
-    }
-
-    bool ReloadProfiles() {
-        std::vector<dfgt::agent::ProfileModel> loaded;
-        if (!store_.Load(loaded) || loaded.empty()) return false;
-        profiles_ = std::move(loaded);
-        WIN32_FILE_ATTRIBUTE_DATA attributes{};
-        if (GetFileAttributesExW(
-                store_.Path().c_str(),
-                GetFileExInfoStandard,
-                &attributes)) {
-            profileWriteTime_ = attributes.ftLastWriteTime;
-        }
-        return true;
     }
 
     void BlockAutomation(const wchar_t* message) {
@@ -281,7 +265,7 @@ private:
             CompareFileTime(
                 &attributes.ftLastWriteTime,
                 &profileWriteTime_) != 0 &&
-            ReloadProfiles()) {
+            store_.Load(profiles_, profileWriteTime_, false)) {
             activeProfile_.clear();
             ApplyForegroundProfile();
         } else if (profileDeferred_) {

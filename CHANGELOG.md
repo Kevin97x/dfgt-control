@@ -15,6 +15,10 @@
   agent** deliberately after checking device safety. Existing logon
   registration is unchanged. An agent process alone cannot establish
   that the wheel is connected or safe.
+- The tray agent reads profiles without moving or replacing files.
+  Invalid or inaccessible startup settings block automatic broker launch.
+  A failed reload keeps the previous settings in memory. Both components
+  enforce a 1 MiB limit and unique profile IDs.
 - Invalid profiles disable editing. A successful replacement retains
   the preceding file as `profiles.json.previous`. A saved profile can
   remain pending until active output stops.

@@ -17,15 +17,13 @@
 namespace dfgt::agent {
 namespace {
 
-using winrt::Windows::Data::Json::JsonArray;
 using winrt::Windows::Data::Json::JsonObject;
-using winrt::Windows::Data::Json::JsonValue;
 
 std::wstring LocalDataDirectory() {
     PWSTR raw = nullptr;
     if (FAILED(SHGetKnownFolderPath(
             FOLDERID_LocalAppData,
-            KF_FLAG_CREATE,
+            KF_FLAG_DEFAULT,
             nullptr,
             &raw))) {
         return {};
@@ -38,7 +36,7 @@ std::wstring LocalDataDirectory() {
 
 bool ReadUtf8File(
     const std::wstring& path,
-    std::wstring& output) {
+    std::wstring& output, FILETIME& modified, bool& missing) {
     const auto file = CreateFileW(
         path.c_str(),
         GENERIC_READ,
@@ -47,12 +45,16 @@ bool ReadUtf8File(
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
+    if (file == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+        return false;
+    }
+    const winrt::handle reader(file);
     LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file, &size) ||
+    if (!GetFileTime(file, nullptr, nullptr, &modified) || !GetFileSizeEx(file, &size) ||
         size.QuadPart < 0 ||
         size.QuadPart > 1024 * 1024) {
-        CloseHandle(file);
         return false;
     }
     std::string bytes(static_cast<std::size_t>(size.QuadPart), '\0');
@@ -65,7 +67,6 @@ bool ReadUtf8File(
              &read,
              nullptr) &&
          read == bytes.size());
-    CloseHandle(file);
     if (!ok) return false;
     if (bytes.empty()) return false;
     const auto characters = MultiByteToWideChar(
@@ -86,66 +87,6 @@ bool ReadUtf8File(
                characters) == characters;
 }
 
-bool WriteUtf8Atomically(
-    const std::wstring& path,
-    std::wstring_view text) {
-    const auto bytesRequired = WideCharToMultiByte(
-        CP_UTF8,
-        WC_ERR_INVALID_CHARS,
-        text.data(),
-        static_cast<int>(text.size()),
-        nullptr,
-        0,
-        nullptr,
-        nullptr);
-    if (bytesRequired <= 0) return false;
-    std::string bytes(bytesRequired, '\0');
-    if (WideCharToMultiByte(
-            CP_UTF8,
-            WC_ERR_INVALID_CHARS,
-            text.data(),
-            static_cast<int>(text.size()),
-            bytes.data(),
-            bytesRequired,
-            nullptr,
-            nullptr) != bytesRequired) {
-        return false;
-    }
-
-    const auto temporary = path + L".tmp";
-    const auto file = CreateFileW(
-        temporary.c_str(),
-        GENERIC_WRITE,
-        0,
-        nullptr,
-        CREATE_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
-        nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    const auto wrote = WriteFile(
-        file,
-        bytes.data(),
-        static_cast<DWORD>(bytes.size()),
-        &written,
-        nullptr);
-    const auto flushed = FlushFileBuffers(file);
-    CloseHandle(file);
-    if (!wrote || !flushed || written != bytes.size()) {
-        DeleteFileW(temporary.c_str());
-        return false;
-    }
-    if (!MoveFileExW(
-            temporary.c_str(),
-            path.c_str(),
-            MOVEFILE_REPLACE_EXISTING |
-                MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(temporary.c_str());
-        return false;
-    }
-    return true;
-}
-
 bool Integer(
     const JsonObject& object,
     std::wstring_view name,
@@ -161,38 +102,27 @@ bool Integer(
     return true;
 }
 
-void InsertNumber(
-    JsonObject& object,
-    std::wstring_view name,
-    std::int32_t value) {
-    object.Insert(
-        name,
-        JsonValue::CreateNumberValue(value));
-}
-
 } // namespace
 
 ProfileStore::ProfileStore() {
     const auto directory = LocalDataDirectory();
     if (directory.empty()) return;
-    std::error_code error;
-    std::filesystem::create_directories(directory, error);
-    if (!error) path_ = directory + L"\\profiles.json";
+    path_ = directory + L"\\profiles.json";
 }
 
-bool ProfileStore::Load(
-    std::vector<ProfileModel>& profiles) {
-    profiles.clear();
+bool ProfileStore::Load(std::vector<ProfileModel>& profiles, FILETIME& modified, bool firstLoad) const {
     if (path_.empty()) return false;
-    if (GetFileAttributesW(path_.c_str()) ==
-        INVALID_FILE_ATTRIBUTES) {
-        profiles.push_back(DesktopProfile());
-        return Save(profiles);
-    }
-
+    std::vector<ProfileModel> parsed;
+    FILETIME stamp{};
     try {
         std::wstring text;
-        if (!ReadUtf8File(path_, text)) return false;
+        bool missing = false;
+        if (!ReadUtf8File(path_, text, stamp, missing)) {
+            if (!firstLoad || !missing) return false;
+            profiles = {DesktopProfile()};
+            modified = {};
+            return true;
+        }
         const auto root = JsonObject::Parse(text);
         std::int32_t schema = 0;
         if (!Integer(root, L"schemaVersion", schema) ||
@@ -204,10 +134,16 @@ bool ProfileStore::Load(
         for (const auto& value : values) {
             const auto object = value.GetObject();
             ProfileModel profile{};
-            profile.name = object.GetNamedString(L"name").c_str();
-            profile.executablePath =
-                object.GetNamedString(L"executablePath", L"").c_str();
+            const auto name = object.GetNamedString(L"name");
+            const auto path = object.HasKey(L"executablePath")
+                ? object.GetNamedString(L"executablePath") : winrt::hstring{};
             const auto id = object.GetNamedString(L"id");
+            if (name.size() != wcslen(name.c_str()) || path.size() != wcslen(path.c_str()) ||
+                id.size() != wcslen(id.c_str()) || std::ranges::any_of(parsed, [&](const auto& other) {
+                    return _wcsicmp(other.hardware.id, id.c_str()) == 0;
+                })) return false;
+            profile.name = name.c_str();
+            profile.executablePath = path.c_str();
             if (wcsncpy_s(
                     profile.hardware.id,
                     id.c_str(),
@@ -249,100 +185,14 @@ bool ProfileStore::Load(
                 profile.name == L"Escritorio") {
                 profile.name = L"Desktop";
             }
-            profiles.push_back(std::move(profile));
+            parsed.push_back(std::move(profile));
         }
+        profiles = std::move(parsed);
+        modified = stamp;
         return true;
     } catch (...) {
         return false;
     }
-}
-
-bool ProfileStore::Save(
-    const std::vector<ProfileModel>& profiles) {
-    if (path_.empty() ||
-        profiles.empty() ||
-        profiles.size() > 256 ||
-        !std::ranges::all_of(profiles, Validate)) {
-        return false;
-    }
-    try {
-        JsonObject root;
-        InsertNumber(root, L"schemaVersion", 1);
-        JsonArray values;
-        for (const auto& profile : profiles) {
-            JsonObject object;
-            object.Insert(
-                L"id",
-                JsonValue::CreateStringValue(
-                    profile.hardware.id));
-            object.Insert(
-                L"name",
-                JsonValue::CreateStringValue(profile.name));
-            object.Insert(
-                L"executablePath",
-                JsonValue::CreateStringValue(
-                    profile.executablePath));
-            InsertNumber(
-                object,
-                L"rangeDegrees",
-                profile.hardware.rangeDegrees);
-            InsertNumber(
-                object,
-                L"overallGain",
-                profile.hardware.overallGain);
-            InsertNumber(
-                object,
-                L"boundaryForce",
-                profile.hardware.boundaryForce);
-            InsertNumber(
-                object,
-                L"springGain",
-                profile.hardware.springGain);
-            InsertNumber(
-                object,
-                L"damperGain",
-                profile.hardware.damperGain);
-            InsertNumber(
-                object,
-                L"frictionGain",
-                profile.hardware.frictionGain);
-            InsertNumber(
-                object,
-                L"periodicGain",
-                profile.hardware.periodicGain);
-            values.Append(object);
-        }
-        root.Insert(L"profiles", values);
-        return WriteUtf8Atomically(
-            path_,
-            root.Stringify().c_str());
-    } catch (...) {
-        return false;
-    }
-}
-
-bool ProfileStore::QuarantineInvalid() {
-    if (path_.empty() ||
-        GetFileAttributesW(path_.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        return true;
-    }
-    SYSTEMTIME time{};
-    GetSystemTime(&time);
-    wchar_t suffix[64]{};
-    swprintf_s(
-        suffix,
-        L".invalid-%04u%02u%02u-%02u%02u%02u.json",
-        time.wYear,
-        time.wMonth,
-        time.wDay,
-        time.wHour,
-        time.wMinute,
-        time.wSecond);
-    const auto quarantined = path_ + suffix;
-    return MoveFileExW(
-               path_.c_str(),
-               quarantined.c_str(),
-               MOVEFILE_WRITE_THROUGH) == TRUE;
 }
 
 const std::wstring& ProfileStore::Path() const noexcept {
@@ -367,7 +217,7 @@ ProfileModel ProfileStore::DesktopProfile() {
 }
 
 bool ProfileStore::Validate(
-    const ProfileModel& profile) noexcept {
+    const ProfileModel& profile) {
     const std::wstring_view id(profile.hardware.id);
     if (id.empty() ||
         id.size() >=
