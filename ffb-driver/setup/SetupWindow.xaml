@@ -23,6 +23,7 @@
    <TextBlock Name="Versions" Foreground="#B6C7D7"/>
   </StackPanel>
   <StackPanel DockPanel.Dock="Bottom">
+   <ProgressBar Name="Progress" Height="4" Visibility="Collapsed" IsIndeterminate="True"/>
    <TextBlock Name="Status" Margin="0,10,0,14" Foreground="#FFC980" AutomationProperties.LiveSetting="Polite"/>
    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
     <Button Name="Exit" Content="_Close" Click="Exit_Click"/>

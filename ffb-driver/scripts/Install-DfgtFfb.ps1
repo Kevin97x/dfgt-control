@@ -27,13 +27,24 @@ Assert-DfgtInstallTarget -InstallRoot $InstallRoot -ExpectedRoot (Join-Path $env
 
 $previousManifest = $null
 if ($Repair) {
-    $previousManifest = Get-Content -LiteralPath (Join-Path $InstallRoot 'install-manifest.json') -Raw | ConvertFrom-Json
+    $previousManifest = Get-Content -LiteralPath (Join-Path $InstallRoot 'install-manifest.json') -Encoding UTF8 -Raw | ConvertFrom-Json
     $null = @(Get-VerifiedDfgtOwnedFiles -InstallRoot $InstallRoot -Manifest $previousManifest -Account $identity.Name)
 }
 
 $driverRoot = Split-Path -Parent $PSScriptRoot
 $runtime = @(Get-VerifiedReleaseRuntime -PackageRoot $driverRoot)
 $provider64, $provider32, $broker, $agent, $ui = $runtime
+$release = Get-Content -LiteralPath (Join-Path $driverRoot 'release-manifest.json') -Raw | ConvertFrom-Json
+if ($release.version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid release version.' }
+Assert-DfgtAppRegistration $InstallRoot $Repair.IsPresent
+$maintenance = foreach ($name in $DfgtMaintenanceFiles) {
+    $source = Join-Path $PSScriptRoot $name
+    $record = @($release.files | Where-Object path -eq "scripts\$name")
+    if ($record.Count -ne 1 -or (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $record[0].sha256) {
+        throw "Unverified maintenance script: $name"
+    }
+    [ordered]@{ path = Join-Path $InstallRoot "maintenance\$name"; sha256 = $record[0].sha256 }
+}
 
 $clsid = '{806A045D-E7E8-491E-A607-31495A7BF4A3}'
 $oemRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_046D&PID_C29A'
@@ -165,6 +176,13 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
         }
     }
 
+    New-Item -ItemType Directory -Path (Join-Path $InstallRoot 'maintenance') -Force | Out-Null
+    foreach ($entry in $maintenance) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot (Split-Path -Leaf $entry.path)) -Destination $entry.path -Force
+        if ((Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash -ne $entry.sha256) {
+            throw 'Maintenance copy integrity failure.'
+        }
+    }
     Copy-Item -LiteralPath $provider64 -Destination $installedProvider64 -Force
     Copy-Item -LiteralPath $provider32 -Destination $installedProvider32 -Force
     Copy-Item -LiteralPath $broker -Destination $installedBroker -Force
@@ -223,9 +241,10 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
         }
     }
 
-    New-Item -Path $runKey -Force | Out-Null
-    Remove-ItemProperty -LiteralPath $runKey -Name $legacyRunName `
-        -ErrorAction SilentlyContinue
+    if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+    if ($legacyRunName -in (Get-Item -LiteralPath $runKey).GetValueNames()) {
+        Remove-ItemProperty -LiteralPath $runKey -Name $legacyRunName -ErrorAction Stop
+    }
     New-ItemProperty -LiteralPath $runKey -Name $runName `
         -Value "`"$installedAgent`"" -PropertyType String -Force | Out-Null
 
@@ -240,7 +259,8 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
     $shortcut.Save()
 
     $manifest = [ordered]@{
-        version = (Get-Content -LiteralPath (Join-Path $driverRoot 'release-manifest.json') -Raw | ConvertFrom-Json).version
+        version = $release.version
+        maintenanceFiles = @($maintenance)
         installedAt = (Get-Date).ToString('o')
         installedBy = $identity.Name
         installRoot = $InstallRoot
@@ -260,6 +280,13 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
             [ordered]@{ path = $_; sha256 = $hash.Hash }
         }
     }
+    foreach ($file in $manifest.files) {
+        $relative = $file.path.Substring($InstallRoot.Length + 1)
+        $expected = @($release.files | Where-Object path -eq $relative)
+        if ($expected.Count -ne 1 -or $file.sha256 -ne $expected[0].sha256) {
+            throw "Installed runtime hash mismatch: $relative"
+        }
+    }
     $manifestJson = $manifest | ConvertTo-Json -Depth 6
     $manifestPath = Join-Path $InstallRoot 'install-manifest.json'
     $temporaryManifest = Join-Path $InstallRoot ('.manifest-' + [guid]::NewGuid().ToString('N') + '.tmp')
@@ -274,6 +301,24 @@ if ($PSCmdlet.ShouldProcess($InstallRoot, 'Install DFGT user-mode FFB stack and 
     } finally {
         if ([IO.File]::Exists($temporaryManifest)) { [IO.File]::Delete($temporaryManifest) }
     }
+    Assert-DfgtAppRegistration $InstallRoot $Repair.IsPresent
+    if (!(Test-Path -LiteralPath $DfgtAppKey)) { New-Item -Path $DfgtAppKey | Out-Null }
+    $registration = [ordered]@{
+        DfgtOwner = $clsid
+        InstallLocation = $InstallRoot
+        UninstallString = Get-DfgtUninstallCommand $InstallRoot
+        DisplayIcon = '"' + $installedUi + '",0'
+        DisplayVersion = $release.version
+        Publisher = 'DFGT Control contributors'
+        DisplayName = 'DFGT Control'
+    }
+    foreach ($field in $registration.Keys) {
+        New-ItemProperty -LiteralPath $DfgtAppKey -Name $field -Value $registration[$field] -PropertyType String -Force | Out-Null
+    }
+    foreach ($field in 'NoModify','NoRepair') {
+        New-ItemProperty -LiteralPath $DfgtAppKey -Name $field -Value 1 -PropertyType DWord -Force | Out-Null
+    }
+    Assert-DfgtAppRegistration $InstallRoot $true
     $changed = $true
 }
 

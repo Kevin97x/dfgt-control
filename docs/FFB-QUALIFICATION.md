@@ -6,7 +6,7 @@ a production broker are acceptable substitutes.
 
 ## Scope and evidence
 
-The installed Alpha 3 candidate is a protected reference. Keep its
+The archived Alpha 3 candidate is a protected reference. Keep its
 verified ZIP, five runtime hashes, Alpha 2 recovery package and profiles
 separate. Restoring that package has not been demonstrated. Do not
 modify the installation to run diagnostics. The last reported broker PID
@@ -61,6 +61,27 @@ process. No physical upper bound follows from this budget.
    verify client and broker exit, and inspect device state and ownership.
    Never auto-reconnect, clear a fault or repeat a command to obtain a pass.
    A restart cannot prove a safe physical baseline.
+
+## Owner acceptance sequence
+
+- After separate maintenance approval, verify package identity, installation,
+  profile hashes, agent exit and automatic broker exit with USB and power
+  disconnected. A manually started broker must remain independent.
+- With fresh motor-off approval follow the gate above for changed hardware
+  paths only. Confirm steering center, direction, travel and separate pedal
+  ranges. Record input intervals (median, p95, p99, max), CPU time and
+  private bytes separately from preview refresh. Note the existing button
+  11 defect. Do not treat input intervals as physical latency.
+- After clearing the powered gate below, submit a separate bounded proposal
+  specifying the independently enforced cutoff, tested low limit, exact
+  duration, single effect and supervisor. Stop on unexpected motion, sound,
+  missed acknowledgement or residual force. Isolate power before review.
+- Only after that passes, obtain separate approval for one named game at a
+  time. Record game build, bitness, binding, range, gains and pedal mode.
+  Start with force disabled, then qualify direction, neutral, boundaries,
+  combined effects, pause, focus changes and exit under approved limits.
+  Record observed stop, frame pacing and CPU alongside software timing.
+  Never infer coverage for another game or compare by swapping drivers.
 
 ## Powered work remains blocked
 

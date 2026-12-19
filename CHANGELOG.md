@@ -7,8 +7,10 @@
 - A separate, unpackaged [no-force rehearsal](docs/FFB-QUALIFICATION.md)
   exercises a simulated lease. No powered test mode is included.
 - [Windows setup](docs/SETUP.md) adds an experimental graphical workflow,
-  version checks and verified pre-upgrade runtime snapshots. It is
+  version refresh, verified repair and Windows Installed Apps removal. It is
   separate from the normal ZIP. Keep the existing independent backups.
+- Brokers launched by the agent follow its process lifetime. Manual
+  brokers remain independent. Quitting cannot interrupt blocked HID I/O.
 - Opening the profile editor no longer starts a stopped agent. Use **Start
   agent** deliberately after checking device safety. Existing logon
   registration is unchanged. An agent process alone cannot establish
@@ -31,7 +33,7 @@
 | No matching input device | The preview requires exactly one native WinMM 046D:C29A with three full-range axes. Generic identifiers, compatibility mode or multiple wheels prevent display. |
 | Non-neutral first sample | Allow warmup and compare released controls. A single sample is insufficient for calibration. WinMM and DirectInput pedal slots differ. |
 | Editing disabled | Preserve the original and previous profile files. Inspect schema, access rights, IDs and parameter limits. Do not delete the original to bypass validation. |
-| Setup declines repair or rollback | Verify ownership and all five runtime hashes. Preserve recovery evidence and consult the [setup guide](docs/SETUP.md). |
+| Setup declines repair or removal | Verify ownership and all five runtime hashes. Preserve recovery evidence and consult the [setup guide](docs/SETUP.md). |
 
 ## Roadmap and release gates
 
@@ -50,5 +52,5 @@
 
 Commit `67e1324`, draft PR #39, hosted build #126. The owner reports a
 verified installed candidate with the Microsoft HID stack. The physical
-button 11 defect predates this work. Full rollback, physical torque,
+button 11 defect predates this work. Physical torque,
 broker-crash stopping and game compatibility are open qualifications.

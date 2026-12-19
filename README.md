@@ -1,7 +1,7 @@
-> **Alpha 4 development preview** · [Changes and roadmap](CHANGELOG.md) · [Setup and recovery](docs/SETUP.md) · [Force safety](docs/FFB-QUALIFICATION.md)
+> **Alpha 4 development preview** · [Changes and roadmap](CHANGELOG.md) · [Setup and removal](docs/SETUP.md) · [Force safety](docs/FFB-QUALIFICATION.md)
 >
-> The Alpha 3 reference remains separate. Physical force feedback, a full
-> rollback and compatibility with specific games remain unverified.
+> Keep the Alpha 3 archive separate. Physical force feedback
+> and compatibility with specific games remain unverified.
 > Keep motor power disconnected during diagnostics. A stalled HID call
 > or broker crash can prevent software cleanup.
 

@@ -24,13 +24,13 @@ function New-Fixture {
     }
 }
 function Invoke-Check {
-    param([string]$Name,[scriptblock]$Change,[string]$ExpectedError = '')
+    param([string]$Name,[scriptblock]$Change,[string]$ExpectedError = '',[int]$Count = 5)
     $fixture = New-Fixture
     & $Change $fixture
     $actualError = ''
     try {
         $owned = @(Get-VerifiedDfgtOwnedFiles -InstallRoot $root -Manifest $fixture -Account 'FixtureUser')
-        if ($owned.Count -ne 5) { throw 'Unexpected owned file count' }
+        if ($owned.Count -ne $Count) { throw 'Unexpected owned file count' }
     }
     catch { $actualError = $_.Exception.Message }
     if (($ExpectedError -eq '' -and $actualError -ne '') -or
@@ -40,7 +40,32 @@ function Invoke-Check {
     $script:passed++
     Write-Host "PASS: $Name"
 }
+function Add-MaintenanceFixture($Fixture) {
+    $dir = New-Item -ItemType Directory -Path (Join-Path $root 'maintenance')
+    $records = foreach ($name in $DfgtMaintenanceFiles) {
+        $path = Join-Path $dir.FullName $name
+        Set-Content -LiteralPath $path -Value 'test'
+        [pscustomobject]@{ path = $path; sha256 = (Get-FileHash -LiteralPath $path).Hash }
+    }
+    $Fixture | Add-Member -NotePropertyName maintenanceFiles -NotePropertyValue $records
+}
 try {
+    Invoke-Check 'Installed launcher' { param($f) Add-MaintenanceFixture $f } -Count 9
+    Invoke-Check 'Tampered launcher' { param($f) Add-MaintenanceFixture $f
+        Set-Content -LiteralPath $f.maintenanceFiles[-1].path -Value 'modified'
+    } 'Maintenance integrity mismatch'
+    Invoke-Check 'Duplicate script' { param($f) Add-MaintenanceFixture $f
+        $f.maintenanceFiles[0] = $f.maintenanceFiles[1]
+    } 'Maintenance integrity mismatch'
+    $entry = [pscustomobject]@{ InstallLocation = $root; DisplayName = 'DFGT Control'
+        DfgtOwner = '{806A045D-E7E8-491E-A607-31495A7BF4A3}'; UninstallString = Get-DfgtUninstallCommand $root }
+    Assert-DfgtAppOwner $root $entry
+    foreach ($field in $entry.PSObject.Properties.Name) {
+        $foreign = $entry.PSObject.Copy()
+        $foreign.$field += ' unexpected'
+        try { Assert-DfgtAppOwner $root $foreign; throw 'Accepted foreign registration' }
+        catch { if ($_.Exception.Message -notmatch 'ownership mismatch') { throw } }
+    }
     Invoke-Check 'Valid owned installation' {}
     Invoke-Check 'Different account' { param($f) $f.installedBy = 'Other' } 'identity or account mismatch'
     Invoke-Check 'Different root' { param($f) $f.installRoot = $temp } 'identity or account mismatch'

@@ -167,6 +167,7 @@ $publicScripts = @(
     'Install-DfgtFfb.ps1',
     'InstallPreflight.ps1',
     'MaintenanceSafety.ps1',
+    'Remove-DfgtControl.ps1',
     'Remove-LogitechLegacyStack.ps1',
     'LegacyRemovalEvidence.ps1',
     'Uninstall-DfgtFfb.ps1',

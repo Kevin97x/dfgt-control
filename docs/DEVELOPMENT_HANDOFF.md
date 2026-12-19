@@ -7,7 +7,20 @@ For exact historical evidence, use docs/PERFORMANCE.md,
 docs/broker-failsafe-validation.md, Git history and
 [PR #39](https://github.com/Kevin97x/dfgt-control/pull/39).
 
-## Current direction (2026-12-18)
+## Current state (2026-12-19)
+
+Work on review/alpha4-practical-hardening follows f2bb04e (hosted #135).
+The owner confirmed graphical upgrade to 0.1.0-ci after the process-only
+execution policy fix. Preserve archives and profiles. The new candidate
+uses 0.1.1-rc.1 to order it above that CI build. Interactive UAC, repair,
+Installed Apps removal and reinstallation of this candidate remain open.
+No version recovery feature is planned. See SETUP.md and FFB-QUALIFICATION.md.
+Agent-launched brokers now watch the original process handle. Test exit
+with USB and power disconnected before authorizing any device access.
+A blocked synchronous HID call can still delay cleanup. Prior motor-off
+approval has expired. Powered FFB and real games remain unqualified.
+
+## Historical direction (2026-12-18)
 
 The owner has narrowed the scope to a robust personal-use build, retaining
 professional code quality, measured low latency, hardware safety and graphical
@@ -495,3 +508,20 @@ diagnostics branch is approved for hosted CI. Preserve draft #39.
 ## Current scope decision — 2026-12-18
 
 Kevin explicitly removed version rollback, automatic version snapshots and general recovery frameworks from the personal-use installer scope. This supersedes earlier installer roadmap requirements, not historical test evidence or hardware safety gates. Keep existing backups untouched. Finish graphical install, upgrade, repair and uninstall, Windows Installed Apps registration, ownership/integrity checks, profile retention and clear failure logs. Remove rollback UI, implementation and dedicated tests together; retain lifecycle regression coverage. Prioritize physical FFB, actual games and measured performance after installer validation. Build #129 (cde8208) passed hosted Windows CI; live installation and physical FFB remain unverified.
+
+## Local candidate verification (2026-12-19)
+
+Windows, VS 2022 MSVC 14.44, CMake 4.5.1, .NET SDK 10.0.405.
+Use cmake --build ffb-driver/build-{x64,x86} --config Release --parallel 1
+(per architecture, x86 generator Win32). Parallel sandbox nodes stalled.
+CTest Release passed 16/16 on each architecture including the corrected
+early-disconnect fixture (x64 control-client repeated three times).
+COM smoke passed on production and timing DLLs without hardware modes.
+ProfileChecks and 138 fixture checks passed. Local DISM inventory required
+elevation. Reserve DISM, scratch registry and full lifecycle for hosted CI.
+The setup self-test covers UI state transitions without system changes.
+After NU1900, fresh audited restores with warnings as errors succeeded.
+Build-Release.ps1 -Version 0.1.1-rc.1 -BuildSetup -SkipTests packaged the
+separately tested binaries. Embedded checks, archive verification and
+sidecars passed. See PERFORMANCE.md for private-pipe measurements.
+Authorization extends to this review branch and hosted CI only.

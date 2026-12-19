@@ -39,6 +39,22 @@ function Get-VerifiedDfgtOwnedFiles {
             $path
         }
     )
+    # Accept legacy five-file installations. New maintenance scripts are
+    # tracked separately so the five-file runtime contract remains intact.
+    if ($Manifest.PSObject.Properties['maintenanceFiles']) {
+        $scripts = @($Manifest.maintenanceFiles)
+        if ($scripts.Count -ne $DfgtMaintenanceFiles.Count) { throw 'Unexpected maintenance file count.' }
+        foreach ($name in $DfgtMaintenanceFiles) {
+            $path = Join-Path $root "maintenance\$name"
+            $record = @($scripts | Where-Object path -eq $path)
+            if ($record.Count -ne 1 -or $record[0].sha256 -notmatch '^[a-f0-9]{64}$' -or
+                !(Test-Path -LiteralPath $path -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $record[0].sha256) {
+                throw "Maintenance integrity mismatch: $name"
+            }
+        }
+        $owned += $scripts.path
+    }
     $manifestPath = Join-Path $root 'install-manifest.json'
     if (@($entries | Where-Object { -not $_.PSIsContainer -and
             $_.FullName -ne $manifestPath -and $_.FullName -notin $owned }).Count -gt 0) {
@@ -46,3 +62,32 @@ function Get-VerifiedDfgtOwnedFiles {
     }
     $owned
 }
+
+# Fixed system host and paths only. No user-supplied uninstall command.
+function Get-DfgtUninstallCommand([string]$Root) {
+    $hostPath = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $launcher = Join-Path $Root 'maintenance\Remove-DfgtControl.ps1'
+    '"{0}" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}"' -f $hostPath, $launcher
+}
+
+function Assert-DfgtAppOwner([string]$Root, $Entry) {
+    if ($Entry.InstallLocation -ne $Root -or $Entry.DisplayName -ne 'DFGT Control' -or
+        $Entry.DfgtOwner -ne '{806A045D-E7E8-491E-A607-31495A7BF4A3}' -or
+        $Entry.UninstallString -ne (Get-DfgtUninstallCommand $Root)) {
+        throw 'Installed Apps registration ownership mismatch.'
+    }
+}
+
+function Assert-DfgtAppRegistration([string]$Root, [bool]$Existing) {
+    if (Test-Path -LiteralPath $DfgtAppKey) {
+        $key = Get-Item -LiteralPath $DfgtAppKey
+        $fields = 'DfgtOwner','InstallLocation','UninstallString','DisplayName','DisplayIcon','DisplayVersion','Publisher','NoModify','NoRepair'
+        if (!$Existing -or $key.SubKeyCount -or @($key.GetValueNames() | Where-Object { $_ -notin $fields }).Count) {
+            throw 'Unexpected Installed Apps registration.'
+        }
+        Assert-DfgtAppOwner $Root (Get-ItemProperty -LiteralPath $DfgtAppKey)
+    }
+}
+
+$DfgtAppKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\DfgtControl'
+$DfgtMaintenanceFiles = @('Uninstall-DfgtFfb.ps1','UninstallOwnership.ps1','MaintenanceSafety.ps1','Remove-DfgtControl.ps1')

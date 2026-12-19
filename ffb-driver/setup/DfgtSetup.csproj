@@ -12,7 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Maintenance.ps1" LogicalName="worker" />
-    <EmbeddedResource Include="..\scripts\Install-DfgtFfb.ps1;..\scripts\Uninstall-DfgtFfb.ps1;..\scripts\InstallPreflight.ps1;..\scripts\UninstallOwnership.ps1;..\scripts\MaintenanceSafety.ps1">
+    <EmbeddedResource Include="..\scripts\Install-DfgtFfb.ps1;..\scripts\Uninstall-DfgtFfb.ps1;..\scripts\InstallPreflight.ps1;..\scripts\UninstallOwnership.ps1;..\scripts\MaintenanceSafety.ps1;..\scripts\Remove-DfgtControl.ps1">
       <LogicalName>scripts/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

@@ -19,7 +19,7 @@ internal static class Bundle
         "bin/x64/DfgtDirectInputFfb.dll", "bin/x86/DfgtDirectInputFfb.dll",
         "bin/x64/DfgtFfbBroker.exe", "bin/x64/DfgtAgent.exe", "bin/x64/DfgtControl.exe",
         "scripts/InstallPreflight.ps1", "scripts/UninstallOwnership.ps1",
-        "scripts/MaintenanceSafety.ps1",
+        "scripts/MaintenanceSafety.ps1", "scripts/Remove-DfgtControl.ps1",
         "scripts/Install-DfgtFfb.ps1", "scripts/Uninstall-DfgtFfb.ps1"
     ];
 
@@ -151,15 +151,57 @@ internal static class Bundle
 public partial class SetupWindow : Window
 {
     bool busy;
-    public SetupWindow()
+    readonly string version;
+    string? displayed;
+    public SetupWindow() : this(Bundle.Verify())
+    {
+        RefreshState();
+        Activated += (_, _) => { if (!busy) RefreshState(onlyIfChanged: true); };
+    }
+
+    SetupWindow(string package)
     {
         InitializeComponent();
-        var version = Bundle.Verify();
-        var current = Bundle.Installed();
+        version = package;
+        Closing += (_, e) => e.Cancel = busy;
+    }
+
+    void RefreshState(bool onlyIfChanged = false)
+    {
+        try
+        {
+            var current = Bundle.Installed();
+            if (!onlyIfChanged || !Action.IsEnabled || displayed != current) ShowState(current);
+        }
+        catch (Exception ex)
+        {
+            Versions.Text = "Installed version unavailable";
+            Apply.IsEnabled = Ready.IsEnabled = Action.IsEnabled = false;
+            Status.Text = ex.Message;
+        }
+    }
+
+    void ShowState(string? current)
+    {
+        displayed = current;
+        Ready.IsChecked = false;
+        Action.IsEnabled = Ready.IsEnabled = true;
         Versions.Text = $"Installed   {current ?? "None"}      •      Package   {version}      •      x64 Windows";
         Action.ItemsSource = Bundle.Choices(current, version);
         Action.SelectedIndex = 0;
-        Closing += (_, e) => e.Cancel = busy;
+    }
+
+    static bool CheckRefresh()
+    {
+        var window = new SetupWindow("0.1.1-rc.1");
+        window.ShowState("0.1.0-ci");
+        if (window.Action.SelectedItem is not TaskKind.Upgrade) return false;
+        window.Ready.IsChecked = true;
+        window.ShowState(window.version);
+        if (window.Action.SelectedItem is not TaskKind.Repair || window.Apply.IsEnabled ||
+            !window.Versions.Text.StartsWith($"Installed   {window.version}") || window.Ready.IsChecked == true) return false;
+        window.ShowState(null);
+        return window.Action.SelectedItem is TaskKind.Install && window.Versions.Text.Contains("None");
     }
 
     void Update(object sender, RoutedEventArgs args)
@@ -182,6 +224,7 @@ public partial class SetupWindow : Window
     {
         if (busy || Ready.IsChecked != true || Action.SelectedItem is not TaskKind choice) return;
         busy = true;
+        Progress.Visibility = Visibility.Visible;
         Apply.IsEnabled = Action.IsEnabled = Ready.IsEnabled = Exit.IsEnabled = false;
         Status.Text = "Checking ownership and package integrity. Keep the wheel disconnected.";
         try
@@ -199,7 +242,15 @@ public partial class SetupWindow : Window
                 : "Setup stopped. Check the error and setup log before retrying.";
         }
         catch (Exception ex) { Status.Text = ex.Message; }
-        finally { busy = false; Exit.IsEnabled = true; }
+        finally
+        {
+            var result = Status.Text;
+            busy = false;
+            Exit.IsEnabled = true;
+            Progress.Visibility = Visibility.Collapsed;
+            RefreshState();
+            if (Action.IsEnabled) Status.Text = result;
+        }
     }
 
     [STAThread]
@@ -209,7 +260,7 @@ public partial class SetupWindow : Window
         {
             if (args is ["--verify"]) { Bundle.Verify(); return 0; }
             if (args is ["--self-test"])
-                return Bundle.Choices(null, "0.4.0").SequenceEqual([TaskKind.Install])
+                return CheckRefresh() && Bundle.Choices(null, "0.4.0").SequenceEqual([TaskKind.Install])
                     && Bundle.Choices("0.4.0", "0.4.0").Contains(TaskKind.Repair)
                     && Bundle.Choices("0.3.0", "0.4.0").Contains(TaskKind.Upgrade)
                     && !Bundle.Choices("0.5.0", "0.4.0").Contains(TaskKind.Upgrade)

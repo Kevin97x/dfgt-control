@@ -41,7 +41,9 @@ function Assert-True {
     if (-not $Condition) { throw "Lifecycle assertion failed: $Message" }
     Write-Host "PASS: $Message"
 }
+. (Join-Path $package 'scripts\UninstallOwnership.ps1')
 function Assert-NoAutostart {
+    Assert-True (!(Test-Path -LiteralPath $DfgtAppKey)) 'No Installed Apps registration'
     if (Test-Path -LiteralPath $runKey) {
         $key = Get-Item -LiteralPath $runKey
         Assert-True (-not ('DfgtFfbBroker' -in $key.GetValueNames()) -and
@@ -61,7 +63,13 @@ function Assert-Installed {
         . (Join-Path $package 'scripts\UninstallOwnership.ps1')
         Get-VerifiedDfgtOwnedFiles -InstallRoot $installRoot -Manifest $manifest -Account $identity.Name
     })
-    Assert-True ($owned.Count -eq 5) 'All five installed runtime files verified'
+    Assert-True ($owned.Count -eq 9) 'Five runtime and four maintenance files verified'
+    $entry = Get-ItemProperty -LiteralPath $DfgtAppKey
+    Assert-DfgtAppOwner $installRoot $entry
+    Assert-True ($entry.DisplayVersion -eq $manifest.version -and $entry.NoModify -eq 1 -and
+        $entry.NoRepair -eq 1 -and $entry.DisplayIcon -eq ('"' + $installRoot + '\bin\x64\DfgtControl.exe",0')) 'Installed Apps metadata'
+    & (Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe') -NoProfile -STA -ExecutionPolicy RemoteSigned -File (Join-Path $installRoot 'maintenance\Remove-DfgtControl.ps1') -CheckOnly
+    Assert-True ($LASTEXITCODE -eq 0) 'Installed launcher validates in Windows PowerShell'
     for ($i = 0; $i -lt $classes.Count; $i++) {
         $arch = if ($i -eq 0) { 'x64' } else { 'x86' }
         $key = Get-Item -LiteralPath (Join-Path $classes[$i] 'InProcServer32')
@@ -144,17 +152,42 @@ $worker = Join-Path $fixture 'Maintenance.ps1'
 $releasePath = Join-Path $fixture 'release-manifest.json'
 $release = Get-Content -LiteralPath $releasePath -Raw | ConvertFrom-Json
 $initialVersion = $release.version
+$profileRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DfgtControl'
+if (Test-Path -LiteralPath $profileRoot) { throw 'Refusing existing profile fixture.' }
+$null = New-Item -ItemType Directory -Path $profileRoot
+$profiles = foreach ($name in 'profiles.json','profiles.json.previous') {
+    $file = Join-Path $profileRoot $name
+    Set-Content -LiteralPath $file -Value ('{"fixture":"' + $name + '"}')
+    Get-FileHash -LiteralPath $file
+}
 & $worker -Action Install
 Assert-True ((Assert-Installed).version -eq $initialVersion) 'Setup fresh version'
+# Reproduce the previous five-file layout before upgrading.
+$legacyManifestPath = Join-Path $installRoot 'install-manifest.json'
+$previous = Get-Content -LiteralPath $legacyManifestPath -Raw | ConvertFrom-Json
+Assert-DfgtAppRegistration $installRoot $true
+Remove-Item -LiteralPath $DfgtAppKey -Force
+foreach ($name in $DfgtMaintenanceFiles) {
+    Remove-Item -LiteralPath (Join-Path $installRoot "maintenance\$name")
+}
+Remove-Item -LiteralPath (Join-Path $installRoot 'maintenance')
+$previous.PSObject.Properties.Remove('maintenanceFiles')
+$previous | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $legacyManifestPath -Encoding utf8
 $release.version = '0.2.0-ci'
 $release | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releasePath -Encoding UTF8
 & $worker -Action Upgrade
+Assert-True ((Assert-Installed).version -eq $release.version) 'Installed Apps updated before repair'
 & $worker -Action Repair
 Assert-True ((Assert-Installed).version -eq '0.2.0-ci') 'Setup upgraded version'
 & $worker -Action Remove
 Assert-NoAutostart
 Assert-NoDevice
 Assert-True (-not (Test-Path -LiteralPath $installRoot)) 'Setup removal'
+foreach ($file in $profiles) {
+    Assert-True ((Get-FileHash -LiteralPath $file.Path).Hash -eq $file.Hash) 'Profile fixture retained unchanged'
+    Remove-Item -LiteralPath $file.Path
+}
+Remove-Item -LiteralPath $profileRoot
 Write-Host 'Hosted setup worker lifecycle passed with synthetic version change.'
 
 

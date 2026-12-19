@@ -25,7 +25,7 @@ $manifestPath = Join-Path $InstallRoot 'install-manifest.json'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     throw "Refusing recursive cleanup because the install manifest is missing: $manifestPath"
 }
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath $manifestPath -Encoding UTF8 -Raw | ConvertFrom-Json
 $resolvedInstallRoot = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 # Legacy arbitrary registry imports are disabled until scoped recovery is validated.
 if ($RestoreRegistryBackup) {
@@ -35,6 +35,11 @@ if ($RestoreRegistryBackup) {
 Assert-DfgtMaintenanceSafe
 . (Join-Path $PSScriptRoot 'UninstallOwnership.ps1')
 $ownedFiles = @(Get-VerifiedDfgtOwnedFiles -InstallRoot $resolvedInstallRoot -Manifest $manifest -Account $identity.Name)
+
+if (![Environment]::Is64BitProcess -or $resolvedInstallRoot -ne (Join-Path $env:ProgramFiles 'DfgtControl')) {
+    throw 'Removal requires the default installation root and a 64-bit host.'
+}
+Assert-DfgtAppRegistration $resolvedInstallRoot $true
 
 # Refuse to delete a COM registration whose server is no longer ours.
 $classes = @(
@@ -104,8 +109,7 @@ if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB sta
 
     if (Test-Path -LiteralPath $runKey) {
         foreach ($runName in $ownedRunNames) {
-            Remove-ItemProperty -LiteralPath $runKey -Name $runName `
-                -ErrorAction SilentlyContinue
+            Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction Stop
         }
     }
     if ($ownedShortcut) {
@@ -120,6 +124,10 @@ if ($PSCmdlet.ShouldProcess($resolvedInstallRoot, 'Remove DFGT user-mode FFB sta
         }
     }
 
+    Assert-DfgtAppRegistration $resolvedInstallRoot $true
+    if (Test-Path -LiteralPath $DfgtAppKey) {
+        Remove-Item -LiteralPath $DfgtAppKey -Force
+    }
     foreach ($ownedFile in $ownedFiles) {
         Remove-Item -LiteralPath $ownedFile -Force
     }
