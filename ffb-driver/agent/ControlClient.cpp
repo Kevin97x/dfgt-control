@@ -7,11 +7,11 @@ ControlClient::~ControlClient() {
     Close();
 }
 
-HRESULT ControlClient::Connect() noexcept {
-    return ConnectTo(dfgt::ipc::ControlPipeName);
+HRESULT ControlClient::Connect(DWORD expectedServer) noexcept {
+    return ConnectTo(dfgt::ipc::ControlPipeName, expectedServer);
 }
 
-HRESULT ControlClient::ConnectTo(const wchar_t* name) noexcept {
+HRESULT ControlClient::ConnectTo(const wchar_t* name, DWORD expectedServer) noexcept {
     Close();
     if (!WaitNamedPipeW(name, 2000)) {
         return HRESULT_FROM_WIN32(GetLastError());
@@ -26,6 +26,11 @@ HRESULT ControlClient::ConnectTo(const wchar_t* name) noexcept {
         nullptr);
     if (pipe_ == INVALID_HANDLE_VALUE) {
         return HRESULT_FROM_WIN32(GetLastError());
+    }
+    ULONG server{};
+    if (expectedServer && (!GetNamedPipeServerProcessId(pipe_, &server) || server != expectedServer)) {
+        Close();
+        return E_ACCESSDENIED;
     }
     DWORD mode = PIPE_READMODE_MESSAGE;
     if (!SetNamedPipeHandleState(pipe_, &mode, nullptr, nullptr)) {

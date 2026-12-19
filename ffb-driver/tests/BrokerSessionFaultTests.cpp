@@ -87,6 +87,7 @@ struct FakeDevice {
 };
 
 struct FakeState {
+    HANDLE owner{};
     std::mutex mutex;
     FakeDevice device;
     bool ffbClientConnected{};
@@ -613,8 +614,9 @@ bool RunFirstActivationDeadline() {
 }
 
 bool RunDispatch(unsigned count, DWORD idleMs = 0) {
-    // Same request/response path as a game session, with an inert device.
+    // Include the process-lifetime check in every measured transaction.
     FakeState state;
+    state.owner = GetCurrentProcess();
     const auto name = std::wstring(L"\\\\.\\pipe\\DfgtDispatch.") +
         std::to_wstring(GetCurrentProcessId());
     TestHandle server(CreateNamedPipeW(name.c_str(),
@@ -735,7 +737,33 @@ static bool ControlShutdown(bool connect) {
     return ok && !state.controlClientConnected && !state.device.openCalls;
 }
 
+bool AgentExit() {
+    TestHandle owner(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!owner.valid() || OwnerGone(owner.get()) || OwnerGone(nullptr)) return false;
+    FakeState state;
+    state.owner = owner.get();
+    state.device.open = state.ffbClientConnected = state.forceActive = true;
+    if (!SetEvent(owner.get()) || !OwnerGone(state.owner)) return false;
+    dfgt::ipc::control::Request request{};
+    request.command = dfgt::ipc::control::Command::ApplyProfile;
+    if (ProcessControlRequest(request, state) != HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED)
+        || state.device.profileCalls) return false;
+    if (!ExchangeSession(state, {MakeMessage(Command::Constant, 500)}, {}, 1, 200)
+        || state.device.constantCalls || state.device.stopCalls != 1 || state.device.rangeCalls != 1
+        || state.forceActive || state.ffbClientConnected) return false;
+    const auto name = std::wstring(L"\\\\.\\pipe\\DfgtOwnerTest.") + std::to_wstring(GetCurrentProcessId());
+    TestHandle pipe(CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+        1, 4096, 4096, 0, nullptr));
+    dfgt::pipe::Operation accept;
+    return pipe.valid() && accept.Connect(pipe.get(), state.owner) == ERROR_OPERATION_ABORTED;
+}
+
 int main(int argc, char** argv) {
+    if (!AgentExit()) {
+        std::cerr << "Agent exit cleanup failed\n";
+        return 11;
+    }
     if (argc == 2 && std::string(argv[1]) == "--dispatch")
         return RunDispatch(4096) ? 0 : 1;
     if (!ControlShutdown(false) || !ControlShutdown(true)) {

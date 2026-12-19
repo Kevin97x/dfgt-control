@@ -84,6 +84,7 @@ struct Endpoint : InertDevice {
     std::atomic<ActiveCapture*> capture{};
     // Only the private server thread invokes the real command dispatcher.
     struct State {
+        HANDLE owner{GetCurrentProcess()};
         std::mutex mutex;
         InertDevice& device;
         bool ffbClientConnected{}, controlClientConnected{}, parked{};

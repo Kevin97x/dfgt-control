@@ -55,6 +55,16 @@ Faults latch for the lifetime of the broker. The agent may launch the
 broker once at startup. Losing the broker after startup blocks automation.
 A new process has no persistent proof of safe hardware state.
 
+On automatic launch the agent checks the control server PID against its
+child. The broker uses --agent-owned, verifies its sibling parent image
+and creation time and holds a synchronization handle. Parent exit wakes
+an idle pipe accept. Active sessions check ownership during maintenance
+and before dispatch under the device mutex. Loss cancels the session,
+drains pending pipe I/O and runs stop cleanup. The main thread joins the
+control server before final device close. A manual broker has no owner
+handle. Neither path forcibly terminates another process. A blocked
+synchronous HID operation can still delay shutdown indefinitely.
+
 ## Effect ownership
 
 **What players can expect in this development branch**

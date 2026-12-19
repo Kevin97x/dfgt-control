@@ -690,3 +690,30 @@ Three `DfgtBrokerSessionFaultTests.exe --dispatch` runs each sampled
 4096 private round trips (10 MHz QPC). Per-run p50 was 14.7–14.8 us,
 p95 18.9–20.4 us, p99 28.1–29.3 us, worst 125.2 us. These exclude
 HID and real input. End-to-end game latency is still unknown.
+
+## Agent-owned lifetime checks (2026-12-19, x64 Release)
+
+On top of f2bb04e the inert endpoints include a live process handle.
+Three DfgtBrokerSessionFaultTests --dispatch runs (4096 exchanges each)
+measured RTT p50 16.4–16.8 us, p95 21.3–22.0 us, p99 29.1–31.1 us,
+maximum 60.9 us. The older measurements above used a different session.
+Do not attribute the entire median difference to the new checks.
+
+DfgtProviderIntegrationTests --active and --active-idle in ABBA order,
+two seconds per ramp with three conditions. Per-run ranges in ms:
+
+| Mode | Injected wait | Gap p50 | p95 | p99 | Worst |
+| --- | --- | --- | --- | --- | --- |
+| Relative | None | 11.834–15.286 | 16.036–18.463 | 17.098–29.310 | 30.305 |
+| Idle lab | None | 7.742–15.431 | 17.145–17.468 | 20.589–20.801 | 22.833 |
+| Relative | Sleep(1) | 20.783–21.695 | 32.256–33.891 | 34.614–36.166 | 36.166 |
+| Idle lab | Sleep(1) | 20.848–25.297 | 31.631–34.096 | 34.990–36.079 | 36.079 |
+
+Status p95 <=3 us, p99 <=23 us, maximum 27 us. The test process used
+954368–1138688 private bytes and 26.3–51.7 million cycles per interval.
+CPU accounting returned 0–31.25 ms in 15.625 ms steps, too coarse to
+rank these modes. Sleep(1) is a requested wait, not a calibrated delay.
+Predicted adjacent repeat counts were 134–203 without added delay.
+High variability and no physical evidence preclude changing the timer or
+suppressing reports. These are private pipe and scheduler observations,
+not wheel input, physical response or game performance.

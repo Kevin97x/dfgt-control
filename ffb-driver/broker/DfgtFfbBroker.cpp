@@ -2,6 +2,7 @@
 #include <hidsdi.h>
 #include <hidpi.h>
 #include <sddl.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
@@ -465,7 +466,46 @@ private:
                                                   L't', L'o', L'p', L'\0'};
 };
 
+using ProcessHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+// Bind only automatically launched brokers to their creator. Hold a real
+// process handle so PID reuse after startup cannot extend the lifetime.
+ProcessHandle OpenAgentParent() {
+    ProcessHandle none(nullptr, CloseHandle);
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return none;
+    ProcessHandle entries(snapshot, CloseHandle);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL found = Process32FirstW(snapshot, &entry); found;
+         found = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ProcessID != GetCurrentProcessId()) continue;
+        ProcessHandle parent(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            FALSE, entry.th32ParentProcessID), CloseHandle);
+        FILETIME created{}, started{}, exitTime{}, kernel{}, user{};
+        wchar_t image[MAX_PATH]{}, self[MAX_PATH]{};
+        DWORD length = MAX_PATH;
+        const DWORD size = GetModuleFileNameW(nullptr, self, MAX_PATH);
+        if (!parent || !size || size >= MAX_PATH ||
+            !GetProcessTimes(parent.get(), &created, &exitTime, &kernel, &user) ||
+            !GetProcessTimes(GetCurrentProcess(), &started, &exitTime, &kernel, &user) ||
+            CompareFileTime(&created, &started) > 0 ||
+            !QueryFullProcessImageNameW(parent.get(), 0, image, &length)) return none;
+        std::wstring sibling(self);
+        sibling.erase(sibling.find_last_of(L'\\') + 1);
+        sibling += L"DfgtAgent.exe";
+        if (_wcsicmp(image, sibling.c_str()) != 0) return none;
+        return parent;
+    }
+    return none;
+}
+
+bool OwnerGone(HANDLE owner) noexcept {
+    return owner && WaitForSingleObject(owner, 0) != WAIT_TIMEOUT;
+}
+
 struct BrokerState final {
+    HANDLE owner{}; // Borrowed, immutable while the control thread runs.
     std::mutex mutex;
     HidDevice device;
     bool ffbClientConnected{false};
@@ -518,6 +558,7 @@ DWORD CheckClientSafety(State& state, bool forceActive,
                         ULONGLONG leaseDeadline) noexcept {
     {
         std::scoped_lock lock(state.mutex);
+        if (OwnerGone(state.owner)) return ERROR_OPERATION_ABORTED;
         // Check the lease after obtaining the device lock, before maintenance
         // can issue a range-lock force report.
         if (FAILED(state.faultLatch))
@@ -585,7 +626,7 @@ HRESULT ProcessMessage(
     if (FAILED(state.faultLatch) &&
         message.command != Command::StopAll && message.command != Command::Close)
         return state.faultLatch;
-    if (state.sessionRevoked && message.command != Command::StopAll &&
+    if ((OwnerGone(state.owner) || state.sessionRevoked) && message.command != Command::StopAll &&
         message.command != Command::Close) return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
     // The control thread can hold the device lock past the read check.
     // Reject late output before dispatch. Cleanup remains unconditional.
@@ -1099,6 +1140,8 @@ HRESULT ProcessControlRequest(
 
     std::scoped_lock lock(state.mutex);
     HRESULT result = S_OK;
+    if (OwnerGone(state.owner) && request.command != Command::EmergencyStop)
+        return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
     if (FAILED(state.faultLatch) &&
         request.command != Command::Ping && request.command != Command::GetStatus &&
         request.command != Command::EmergencyStop)
@@ -1298,6 +1341,7 @@ void RunControlServer(
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    const bool agentOwned = argc == 2 && wcscmp(argv[1], L"--agent-owned") == 0;
     const bool timingOverlapped =
         argc == 2 && wcscmp(argv[1], L"--timing-no-force-overlapped") == 0;
     const bool watchdogOverlapped =
@@ -1317,15 +1361,17 @@ int wmain(int argc, wchar_t** argv) {
         (argc == 2 && wcscmp(argv[1], L"--timing") == 0);
     const bool deduplicateConstant =
         argc == 2 && wcscmp(argv[1], L"--experimental-constant-dedup") == 0;
-    if (argc > 2 || (argc == 2 && !diagnostics && !measureTiming && !deduplicateConstant)) {
+    if (argc > 2 || (argc == 2 && !agentOwned && !diagnostics && !measureTiming && !deduplicateConstant)) {
         std::wcerr
             << L"usage: DfgtFfbBroker "
-               L"[--diagnostics|--diagnostics-no-force|--timing|--timing-no-force|"
+               L"[--agent-owned|--diagnostics|--diagnostics-no-force|--timing|--timing-no-force|"
                L"--timing-no-force-overlapped|"
                L"--experimental-constant-dedup|--diagnostics-watchdog-test|"
                L"--diagnostics-watchdog-overlapped]\n";
         return 2;
     }
+    auto owner = agentOwned ? OpenAgentParent() : ProcessHandle(nullptr, CloseHandle);
+    if (agentOwned && (!owner || OwnerGone(owner.get()))) return 12;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     auto security = MakePipeSecurity(descriptor);
     if (descriptor == nullptr) {
@@ -1335,6 +1381,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     BrokerState state;
+    state.owner = owner.get();
     state.device.EnableConstantDedup(deduplicateConstant);
     state.device.EnableNoForceOutput(suppressForceWrites);
     state.device.EnableLabOverlappedOutput(labOverlappedOutput);
@@ -1349,7 +1396,8 @@ int wmain(int argc, wchar_t** argv) {
                 RunControlServer(state, security, diagnostics, stop);
             });
     }
-    for (;;) {
+    int result = 0;
+    while (!OwnerGone(state.owner)) {
         const auto pipe = CreateNamedPipeW(
             timingLab ? dfgt::ipc::TimingTestPipeName :
                 (watchdogTest ? dfgt::ipc::WatchdogTestPipeName : dfgt::ipc::PipeName),
@@ -1362,24 +1410,20 @@ int wmain(int argc, wchar_t** argv) {
             &security);
         if (pipe == INVALID_HANDLE_VALUE) {
             std::wcerr << L"CreateNamedPipeW failed: " << GetLastError() << L"\n";
-            if (controlThread.joinable()) {
-                controlThread.request_stop();
-                controlThread.join();
-            }
-            LocalFree(descriptor);
-            return 11;
+            result = 11;
+            break;
         }
 
         if (timingLab)
             std::wcout << L"{\"event\":\"timing-lab-ready\",\"forceWritesSuppressed\":true,"
                           L"\"controlEndpoint\":false}\n" << std::flush;
         dfgt::pipe::Operation connection;
-        const auto connectResult = connection.Connect(pipe);
+        const auto connectResult = connection.Connect(pipe, state.owner);
         if (diagnostics) {
             std::wcout << L"{\"event\":\"session-connect\",\"win32\":"
                 << connectResult << L"}\n" << std::flush;
         }
-        if (connectResult == ERROR_SUCCESS) {
+        if (connectResult == ERROR_SUCCESS && !OwnerGone(state.owner)) {
             RunClient(
                 pipe,
                 state,
@@ -1397,4 +1441,11 @@ int wmain(int argc, wchar_t** argv) {
                 << disconnectError << L"}\n" << std::flush;
         }
     }
+    if (controlThread.joinable()) {
+        controlThread.request_stop();
+        controlThread.join();
+    }
+    LocalFree(descriptor);
+    if (FAILED(state.device.Close()) || FAILED(state.faultLatch)) return 13;
+    return result;
 }

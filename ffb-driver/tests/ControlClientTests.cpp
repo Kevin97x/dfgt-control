@@ -16,7 +16,7 @@ void Check(bool ok, const char* message) {
     }
 }
 
-enum class Scenario { Valid, Short, WrongSequence, MissingStatus, MissingStop };
+enum class Scenario { Foreign, Valid, Short, WrongSequence, MissingStatus, MissingStop };
 
 void Run(Scenario scenario, unsigned id) {
     const auto name = std::wstring(L"\\\\.\\pipe\\DfgtControlClientTest.") +
@@ -27,8 +27,20 @@ void Run(Scenario scenario, unsigned id) {
         1, 4096, 4096, 0, nullptr);
     Check(pipe != INVALID_HANDLE_VALUE, "private control server");
     std::thread server([&] {
-        Check(ConnectNamedPipe(pipe, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED,
-            "server connect");
+        const auto error = ConnectNamedPipe(pipe, nullptr) ? ERROR_SUCCESS : GetLastError();
+        // PID rejection can close the client before this thread is scheduled.
+        if (error == ERROR_NO_DATA && scenario == Scenario::Foreign) {
+            CloseHandle(pipe);
+            return;
+        }
+        Check(error == ERROR_SUCCESS || error == ERROR_PIPE_CONNECTED, "server connect");
+        if (scenario == Scenario::Foreign) {
+            Request request{};
+            DWORD bytes{};
+            Check(!ReadFile(pipe, &request, sizeof(request), &bytes, nullptr) && !bytes, "foreign pipe received no data");
+            CloseHandle(pipe);
+            return;
+        }
         const auto receive = [&] (Command command, unsigned sequence) {
             Request request{};
             DWORD bytes{};
@@ -76,7 +88,13 @@ void Run(Scenario scenario, unsigned id) {
         CloseHandle(pipe);
     });
     ControlClient client;
-    Check(client.ConnectForTest(name.c_str()) == S_OK, "client connect");
+    if (scenario == Scenario::Foreign) {
+        Check(client.ConnectForTest(name.c_str(), GetCurrentProcessId() + 1) == E_ACCESSDENIED &&
+            !client.Connected(), "foreign broker refused");
+        server.join();
+        return;
+    }
+    Check(client.ConnectForTest(name.c_str(), GetCurrentProcessId()) == S_OK, "client connect");
     Status status{};
     status.rangeDegrees = 123;
     const auto start = GetTickCount64();
@@ -112,7 +130,7 @@ void Run(Scenario scenario, unsigned id) {
 
 int main() {
     unsigned id = 0;
-    for (auto scenario : {Scenario::Valid, Scenario::Short, Scenario::WrongSequence,
+    for (auto scenario : {Scenario::Foreign, Scenario::Valid, Scenario::Short, Scenario::WrongSequence,
                           Scenario::MissingStatus, Scenario::MissingStop})
         Run(scenario, ++id);
     return 0;

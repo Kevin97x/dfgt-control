@@ -301,7 +301,7 @@ private:
         STARTUPINFOW startup{};
         startup.cb = sizeof(startup);
         PROCESS_INFORMATION process{};
-        std::wstring command = L"\"" + broker + L"\"";
+        std::wstring command = L"\"" + broker + L"\" --agent-owned";
         if (!CreateProcessW(
                 broker.c_str(),
                 command.data(),
@@ -316,11 +316,12 @@ private:
             return HRESULT_FROM_WIN32(GetLastError());
         }
         CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
+        winrt::handle launched(process.hProcess);
         const auto deadline = GetTickCount64() + 3000;
         do {
-            Sleep(100);
-            result = control_.Connect();
+            if (WaitForSingleObject(launched.get(), 100) != WAIT_TIMEOUT)
+                return HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED);
+            result = control_.Connect(process.dwProcessId);
             if (SUCCEEDED(result)) return result;
         } while (GetTickCount64() < deadline);
         return result;

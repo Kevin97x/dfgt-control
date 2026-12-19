@@ -14,9 +14,9 @@ class ControlClient final {
 public:
     ~ControlClient();
 
-    HRESULT Connect() noexcept;
+    HRESULT Connect(DWORD expectedServer = 0) noexcept;
 #ifdef DFGT_CONTROL_CLIENT_TEST
-    HRESULT ConnectForTest(const wchar_t* name) noexcept { return ConnectTo(name); }
+    HRESULT ConnectForTest(const wchar_t* name, DWORD pid) noexcept { return ConnectTo(name, pid); }
 #endif
     void Close() noexcept;
     [[nodiscard]] bool Connected() const noexcept;
@@ -32,7 +32,7 @@ public:
         dfgt::ipc::control::Status& status) noexcept;
 
 private:
-    HRESULT ConnectTo(const wchar_t* name) noexcept;
+    HRESULT ConnectTo(const wchar_t* name, DWORD expectedServer) noexcept;
     HRESULT Exchange(
         dfgt::ipc::control::Request& request,
         dfgt::ipc::control::Response& response) noexcept;
